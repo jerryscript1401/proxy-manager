@@ -32,6 +32,8 @@ globalThis.proxyManager = {
   state: workerData.state,
   publicShares: workerData.publicShares,
   authorize: makeAccessControl(workerData),
+  registerProfiles: (app, store, produce) =>
+    require('./profiles.cjs').registerProfiles(app, store, produce, workerData),
   persist,
 };
 require('../build/engine.cjs');

@@ -15,6 +15,7 @@ ADD https://github.com/sub-store-org/Sub-Store-Front-End.git#fdea554e75813a3b788
 COPY patches/frontend.patch /tmp/frontend.patch
 WORKDIR /src
 RUN git apply /tmp/frontend.patch
+COPY ui/ProfileEditor.vue /src/src/views/ProfileEditor.vue
 RUN pnpm install --frozen-lockfile && pnpm build
 
 FROM tools AS dependencies

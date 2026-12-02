@@ -24,3 +24,62 @@ index 1bb5b20..71b52bc 100644
 
  const normalizeHostApiUrl = (url: string) => {
    return url.replace(/\/$/, '');
+diff --git a/src/router/index.ts b/src/router/index.ts
+index 188e403..10ed712 100644
+--- a/src/router/index.ts
++++ b/src/router/index.ts
+@@ -155,6 +155,11 @@ const router = createRouter({
+             needNavBack: false,
+           },
+         },
++        {
++          path: '/profiles',
++          component: () => import('@/views/ProfileEditor.vue'),
++          meta: { title: 'fileEditor', needTabBar: false, needNavBack: true },
++        },
+         {
+           path: '/files',
+           component: File,
+diff --git a/src/views/File.vue b/src/views/File.vue
+index 49e5ee0..8f1feee 100644
+--- a/src/views/File.vue
++++ b/src/views/File.vue
+@@ -5,6 +5,7 @@
+     @touchmove="onTouchMove"
+     @touchend="onTouchEnd"
+   >
++    <router-link to="/profiles" class="profile-editor-entry">图形化订阅文件编辑器 →</router-link>
+     <!-- 添加订阅弹窗 -->
+     <!-- lock-scroll -->
+     <div>
+@@ -486,6 +487,17 @@ const filteredFiles = useFilteredDraggableList(files, shouldShowElement);
+ </script>
+
+ <style lang="scss" scoped>
++.profile-editor-entry {
++  display: block;
++  position: relative;
++  z-index: 2;
++  margin: 12px 16px;
++  padding: 12px 16px;
++  background: var(--card-color, #fff);
++  color: var(--primary-color, #386b60);
++  border-radius: 12px;
++  font-weight: 600;
++}
+   .title-btn {
+     display: flex;
+     justify-content: center;
+diff --git a/vite.config.ts b/vite.config.ts
+index ce809bc..76d4671 100644
+--- a/vite.config.ts
++++ b/vite.config.ts
+@@ -112,7 +112,7 @@ const viteConfig = defineConfig((mode: ConfigEnv) => {
+         workbox: {
+           globPatterns: ["**/*.{js,css,html,ico,png,svg,webmanifest,json}"],
+           navigateFallback: "/index.html",
+-          navigateFallbackDenylist: [/(^|\/.+)\/(api|download|share)\/.+/],
++          navigateFallbackDenylist: [/^\/(feeds|profile-api)(\/|$)/, /(^|\/.+)\/(api|download|share)\/.+/],
+           runtimeCaching: [
+             {
+               urlPattern: ({ url, request }) => request.destination === "script" && url.origin === self.location.origin,

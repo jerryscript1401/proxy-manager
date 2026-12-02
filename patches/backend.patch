@@ -1,3 +1,15 @@
+diff --git a/backend/src/restful/index.js b/backend/src/restful/index.js
+index 840671d..b065877 100644
+--- a/backend/src/restful/index.js
++++ b/backend/src/restful/index.js
+@@ -56,6 +56,7 @@ export default function serve() {
+         host = eval('process.env.SUB_STORE_BACKEND_API_HOST') || '::';
+     }
+     const $app = express({ substore: $, port, host });
++    if ($.env.isNode) globalThis.proxyManager.registerProfiles($app, $, produceArtifact);
+     if ($.env.isNode) {
+         const be_merge = eval('process.env.SUB_STORE_BACKEND_MERGE');
+         const be_prefix = eval('process.env.SUB_STORE_BACKEND_PREFIX');
 diff --git a/backend/src/restful/miscs.js b/backend/src/restful/miscs.js
 index 47bf4fe..a839482 100644
 --- a/backend/src/restful/miscs.js

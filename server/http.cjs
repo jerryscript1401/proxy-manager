@@ -12,6 +12,12 @@ function makeAccessControl({ credentialHash, origin, publicShares }) {
     if (req.method === 'GET' && req.url === '/source') {
       return res.redirect('https://github.com/jerryscript1401/proxy-manager');
     }
+    if (req.path.startsWith('/feeds/')) {
+      if (!publicShares || req.method !== 'GET' || req.url.includes('?')) return res.sendStatus(404);
+      res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'");
+      delete req.headers.authorization;
+      return next();
+    }
     if (req.path.startsWith('/share/')) {
       // Only canonical resource downloads are public. The engine checks the
       // configured token, resource, expiration and usage count before rendering.

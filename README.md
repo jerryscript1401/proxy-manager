@@ -38,6 +38,14 @@ docker compose up -d --build
 
 完整的输入与输出协议矩阵、客户端限制、脚本接口和部署相关差异见[官方文档](https://sub-store-org.github.io/doc/guide/getting-started)和[格式索引](https://sub-store-org.github.io/doc/reference/formats)。
 
+## 图形化订阅文件
+
+进入「文件 → 图形化订阅文件编辑器」。每个策略组选择一个上游订阅或组合，按节点名称设置包含、排除关键词（逗号分隔，忽略大小写，排除优先），可分别预览 Surge 和 Mihomo 的匹配节点。空组会阻止对应配置导出。
+
+规则按列表顺序匹配。选择通用、Surge 专属或 Mihomo 专属，可直接填写域名、网段等匹配内容，或引用客户端拉取的外部规则集 URL。选择目标策略和兜底策略。在服务器设置 PUBLIC_SHARES=true，勾选文件的订阅链接并保存，同一份文件即可复制两种完整配置链接，本地规则集也有独立链接。保存修改后原链接继续有效，关闭发布并保存会撤销所有关联链接。Surge 使用可嵌入的单行节点，依赖独立 WireGuard 接口段的节点不参与匹配。
+
+Actions 手动构建可选 arm64（默认）、amd64 或 both。PR 页的 Artifacts 可直接下载 proxy-manager-linux-arm64-oci；正式 GHCR 标签按服务器架构自动选择镜像。
+
 ## 分享
 
 在 `.env` 设置 `PUBLIC_SHARES=true` 并重建应用容器（`docker compose up -d`）。从 WebUI 为具体的订阅、组合或文件创建分享，保留自动生成的随机令牌，可配置有效期或访问次数。客户端使用界面复制的地址，例如 `/share/sub/<名称>?token=<随机令牌>`。分享只允许 GET 下载和目标格式选择。删除令牌使链接失效；已经下载的节点仍保存在接收方设备中。
@@ -60,7 +68,7 @@ docker compose up -d --build
 
 ## OCI 镜像与验证
 
-GitHub Actions 在 PR 上构建镜像，用 PostgreSQL 17 对最终镜像运行集成测试，并上传 linux/amd64 OCI 归档供试用。合入 main 后发布 `ghcr.io/jerryscript1401/proxy-manager:latest` 与提交标签；推送 `v*` 标签时发布对应版本。发布镜像包含 linux/amd64 和 linux/arm64。
+GitHub Actions 在 PR 上构建镜像，用 PostgreSQL 17 对最终镜像运行集成测试，并分别在原生 ARM64、AMD64 runner 上测试、上传对应 OCI 归档。合入 main 后发布 `ghcr.io/jerryscript1401/proxy-manager:latest` 与提交标签；推送 `v*` 标签时发布对应版本。发布镜像包含 linux/amd64 和 linux/arm64。
 
 本地已有 Docker 和专用测试数据库时，可在 Linux 上按工作流同样的方式运行测试。以数据库监听宿主机 5432 为例：
 

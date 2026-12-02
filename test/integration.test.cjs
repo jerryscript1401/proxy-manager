@@ -87,6 +87,23 @@ test('remote source → collection → client output survives restart', { timeou
     assert.match(await (await admin(target)).text(), /jp.example.test/);
     assert.ok(fetches > 0);
     assert.match(await (await admin('/download/upstream?target=Surge&noFlow=true')).text(), /Tokyo/);
+    const group = { id: randomUUID(), name: '日本', sourceType: 'collection', source: 'all', include: 'tokyo', exclude: '到期' };
+    const rule = { id: randomUUID(), name: '网站', scope: 'common', source: 'local', target: group.id, kind: 'DOMAIN-SUFFIX', values: 'example.com' };
+    const surgeRule = { ...rule, id: randomUUID(), scope: 'surge', kind: 'USER-AGENT', values: 'MyApp*' };
+    const metaRule = { ...rule, id: randomUUID(), scope: 'mihomo', kind: 'NETWORK', values: 'udp' };
+    const doc = { name: '日常', groups: [group], rules: [rule, surgeRule, metaRule], fallback: group.id, published: true };
+    const profileApi = (suffix, method, data) => fetch(origin + '/profile-api' + suffix, {method, headers: {...auth, 'content-type':'application/json'}, body:JSON.stringify(data)});
+    const created = await profileApi('/files','POST',doc);
+    assert.equal(created.status, 201);
+    const file = await created.json();
+    const surge = await (await fetch(file.links.surge)).text();
+    assert.ok(surge.includes('日本 = select, Tokyo') && surge.includes(file.links.rules[surgeRule.id]) && !surge.includes(metaRule.id));
+    const mihomo = require('yaml').parse(await (await fetch(file.links.mihomo)).text());
+    assert.deepEqual(mihomo['proxy-groups'][0].proxies,['Tokyo']);
+    assert.deepEqual(mihomo.rules,['RULE-SET,'+rule.id+',日本','RULE-SET,'+metaRule.id+',日本','MATCH,日本']);
+    assert.equal(await (await fetch(mihomo['rule-providers'][rule.id].url)).text(),'DOMAIN-SUFFIX,example.com\n');
+    const filtered = await profileApi('/preview/surge','POST',{...doc, groups:[{...group,exclude:'Tokyo'}]});
+    assert.equal((await filtered.json())[0].count,0);
     const persisted = await db.query('SELECT count(*)::int AS n FROM ' + schema + '.proxy_manager_state');
     assert.ok(persisted.rows[0].n > 0);
     const { token } = await post('/api/token', { payload: { type: 'sub', name: 'upstream' }, options: { mode: 'count', count: 2 } });
@@ -107,6 +124,10 @@ test('remote source → collection → client output survives restart', { timeou
     await admin('/api/token/' + revocable + '?type=sub&name=upstream', { method: 'DELETE' });
     assert.equal((await fetch(shared.replace(token, revocable))).status, 404);
 
+    assert.equal((await fetch(file.links.surge)).status,200);
+    assert.equal((await profileApi('/files/'+file.id,'PUT',{...file,published:false})).status,200);
+    assert.equal((await fetch(file.links.rules[rule.id])).status,404);
+    assert.equal((await fetch(file.links.surge)).status,404);
     await stop();
     env.PUBLIC_SHARES = 'false';
     await boot();
