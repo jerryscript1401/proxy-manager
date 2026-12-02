@@ -1,0 +1,133 @@
+diff --git a/backend/src/restful/miscs.js b/backend/src/restful/miscs.js
+index 47bf4fe..a839482 100644
+--- a/backend/src/restful/miscs.js
++++ b/backend/src/restful/miscs.js
+@@ -126,7 +126,7 @@ function getEnv(req, res) {
+     env.feature = env.feature || {};
+     env.feature.archive = true;
+     if (ENV().isSubsCheckPro || req.query.share) {
+-        env.feature.share = true;
++        env.feature.share = !ENV().isNode || globalThis.proxyManager.publicShares;
+     }
+     res.set('Content-Type', 'application/json;charset=UTF-8').send(
+         JSON.stringify(
+diff --git a/backend/src/vendor/express.js b/backend/src/vendor/express.js
+index 15b43af..ed053a5 100644
+--- a/backend/src/vendor/express.js
++++ b/backend/src/vendor/express.js
+@@ -35,6 +35,7 @@ export default function express({ substore: $, port, host }) {
+         const express_ = eval(`require("express")`);
+         const bodyParser = eval(`require("body-parser")`);
+         const app = express_();
++        app.use(globalThis.proxyManager.authorize);
+         const limit = eval('process.env.SUB_STORE_BODY_JSON_LIMIT') || '1mb';
+         $.info(`[BACKEND] body JSON limit: ${limit}`);
+         app.use((req, res, next) => {
+diff --git a/backend/src/vendor/open-api.js b/backend/src/vendor/open-api.js
+index db83945..b10e5d2 100644
+--- a/backend/src/vendor/open-api.js
++++ b/backend/src/vendor/open-api.js
+@@ -119,96 +119,23 @@ export class OpenAPI {
+                 $Plugins.SubStoreCache.get(this.name) || '{}',
+             );
+         if (isNode) {
+-            // create a json for root cache
+-            const basePath =
+-                eval('process.env.SUB_STORE_DATA_BASE_PATH') || '.';
+-            let rootPath = `${basePath}/root.json`;
+-            const backupRootPath = `${basePath}/root_${Date.now()}.json`;
+-
+-            this.log(`Root path: ${rootPath}`);
+-            if (this.node.fs.existsSync(rootPath)) {
+-                try {
+-                    this.root = JSON.parse(
+-                        this.node.fs.readFileSync(`${rootPath}`),
+-                    );
+-                } catch (e) {
+-                    this.node.fs.copyFileSync(rootPath, backupRootPath);
+-                    this.error(
+-                        `Failed to parse ${rootPath}: ${e.message}. Backup created at ${backupRootPath}`,
+-                    );
+-                }
+-            }
+-            if (!isPlainObject(this.root)) {
+-                this.node.fs.writeFileSync(rootPath, JSON.stringify({}), {
+-                    flag: 'w',
+-                });
+-                this.root = {};
+-            }
+-
+-            // create a json file with the given name if not exists
+-            let fpath = `${basePath}/${this.name}.json`;
+-            const backupPath = `${basePath}/${this.name}_${Date.now()}.json`;
+-
+-            this.log(`Data path: ${fpath}`);
+-            if (this.node.fs.existsSync(fpath)) {
+-                try {
+-                    this.cache = JSON.parse(
+-                        this.node.fs.readFileSync(`${fpath}`, 'utf-8'),
+-                    );
+-                    if (!isPlainObject(this.cache))
+-                        throw new Error('Invalid Data');
+-                } catch (e) {
+-                    try {
+-                        const str = Base64.decode(
+-                            this.node.fs.readFileSync(`${fpath}`, 'utf-8'),
+-                        );
+-                        this.cache = JSON.parse(str);
+-                        this.node.fs.writeFileSync(fpath, str, {
+-                            flag: 'w',
+-                        });
+-                        if (!isPlainObject(this.cache))
+-                            throw new Error('Invalid Data');
+-                    } catch (e) {
+-                        this.node.fs.copyFileSync(fpath, backupPath);
+-                        this.error(
+-                            `Failed to parse ${fpath}: ${e.message}. Backup created at ${backupPath}`,
+-                        );
+-                    }
+-                }
+-            }
+-            if (!isPlainObject(this.cache)) {
+-                this.node.fs.writeFileSync(fpath, JSON.stringify({}), {
+-                    flag: 'w',
+-                });
+-                this.cache = {};
+-            }
++            const state = globalThis.proxyManager.state;
++            this.cache = state.cache;
++            this.root = state.root;
+         }
+     }
+
+     // store cache
+     persistCache() {
++        if (isNode) {
++            globalThis.proxyManager.persist(this.cache, this.root);
++            return;
++        }
+         const data = JSON.stringify(this.cache, null, 2);
+         if (isQX) $prefs.setValueForKey(data, this.name);
+         if (isLoon || isSurge || isEgern)
+             $persistentStore.write(data, this.name);
+         if (isGUIforCores) $Plugins.SubStoreCache.set(this.name, data);
+-        if (isNode) {
+-            const basePath =
+-                eval('process.env.SUB_STORE_DATA_BASE_PATH') || '.';
+-
+-            this.node.fs.writeFileSync(
+-                `${basePath}/${this.name}.json`,
+-                data,
+-                { flag: 'w' },
+-                (err) => console.log(err),
+-            );
+-            this.node.fs.writeFileSync(
+-                `${basePath}/root.json`,
+-                JSON.stringify(this.root, null, 2),
+-                { flag: 'w' },
+-                (err) => console.log(err),
+-            );
+-        }
+     }
+
+     write(data, key) {

@@ -1,0 +1,26 @@
+diff --git a/index.html b/index.html
+index d10917d..120ed29 100644
+--- a/index.html
++++ b/index.html
+@@ -13,7 +13,7 @@
+   <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+   <meta name="viewport"
+     content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+-  <title>Sub-Store</title>
++  <title>Proxy Manager · Sub-Store</title>
+   <meta name="description" content="A sub-converter running in a Progressive Web App" />
+   <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+   <link rel="alternate icon" href="/favicon.ico" type="image/png" sizes="16x16" />
+diff --git a/src/hooks/useHostAPI.ts b/src/hooks/useHostAPI.ts
+index 1bb5b20..71b52bc 100644
+--- a/src/hooks/useHostAPI.ts
++++ b/src/hooks/useHostAPI.ts
+@@ -7,7 +7,7 @@ import { initStores } from '@/utils/initApp';
+ import { isValidShareBaseUrl, normalizeShareBaseUrl } from '@/utils/share';
+
+ const lsKey = 'hostAPI';
+-const defaultAPI = import.meta.env.VITE_API_URL || 'https://sub.store';
++const defaultAPI = window.location.origin + '/backend';
+
+ const normalizeHostApiUrl = (url: string) => {
+   return url.replace(/\/$/, '');
