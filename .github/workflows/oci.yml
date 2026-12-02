@@ -10,7 +10,7 @@ on:
         options: [arm64, amd64, both]
   pull_request:
   push:
-    branches: [main]
+    branches: [main, feat/postgres-server]
     tags: ['v*']
 
 permissions:
@@ -77,6 +77,7 @@ jobs:
           tags: |
             type=sha
             type=ref,event=tag
+            type=raw,value=testing,enable=${{ github.ref == 'refs/heads/feat/postgres-server' }}
             type=raw,value=latest,enable={{is_default_branch}}
           flavor: latest=false
       - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
