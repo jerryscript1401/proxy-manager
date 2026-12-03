@@ -30,7 +30,14 @@ function element(tag, attributes = {}, ...children) {
 
 const div = (name, ...children) => element("div", {class: name}, ...children);
 const p = (text, name) => element("p", {class: name || ""}, text);
-const field = (label, control, hint) => element("label", {}, label, control, hint ? element("small", {}, hint) : null);
+let nextField = 0;
+function field(label, control, hint) {
+  const id = "field-" + ++nextField;
+  control.setAttribute("aria-labelledby", id);
+  if (hint) control.setAttribute("aria-describedby", id + "-hint");
+  return element("label", {}, element("span", {id}, label), control,
+    hint ? element("small", {id: id + "-hint"}, hint) : null);
+}
 const button = (text, action, style = "") => {
   const node = element("button", {type: "button", class: style}, text);
   node.addEventListener("click", action);
