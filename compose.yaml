@@ -1,0 +1,39 @@
+name: proxy-manager-standalone
+
+services:
+  app:
+    image: ghcr.io/jerryscript1401/proxy-manager:standalone
+    ports:
+      - "${LISTEN_ADDRESS:-127.0.0.1}:${TEST_PORT:-8080}:8080"
+    environment:
+      DATABASE_URL: "postgresql://proxy_manager:${POSTGRES_PASSWORD:?generate .env first}@db:5432/proxy_manager"
+      ADMIN_PASSWORD: "${ADMIN_PASSWORD:?generate .env first}"
+      SESSION_KEY: "${SESSION_KEY:?generate .env first}"
+      COOKIE_SECURE: "${COOKIE_SECURE:-false}"
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8080/health', timeout=4)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: proxy_manager
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?generate .env first}"
+      POSTGRES_DB: proxy_manager
+    volumes:
+      - data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "proxy_manager", "-d", "proxy_manager"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+    restart: unless-stopped
+
+volumes:
+  data:

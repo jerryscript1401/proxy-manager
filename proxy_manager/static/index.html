@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Proxy Manager</title>
+  <link rel="stylesheet" href="/assets/style.css">
+  <script type="module" src="/assets/app.js"></script>
+</head>
+<body>
+  <div id="login" class="login">
+    <form id="login-form" class="panel">
+      <span class="brand-mark" aria-hidden="true">PM</span>
+      <h1>Proxy Manager</h1>
+      <p>登入以管理訂閱、策略組和規則。</p>
+      <label>管理員帳號<input name="username" autocomplete="username" value="admin" required></label>
+      <label>密碼<input name="password" type="password" autocomplete="current-password" required></label>
+      <button class="primary">登入</button>
+      <p id="login-error" role="alert"></p>
+    </form>
+  </div>
+  <div id="workspace" hidden>
+    <aside>
+      <div class="brand"><span class="brand-mark" aria-hidden="true">PM</span>Proxy Manager</div>
+      <nav aria-label="工作區">
+        <button type="button" data-kind="source">上游訂閱</button>
+        <button type="button" data-kind="profile">配置文件</button>
+        <button type="button" data-kind="ruleset">規則集</button>
+      </nav>
+      <button type="button" id="logout">登出</button>
+    </aside>
+    <main id="main" tabindex="-1"></main>
+  </div>
+  <p id="notice" role="status" aria-live="polite" hidden></p>
+</body>
+</html>

@@ -1,0 +1,103 @@
+name: Verify and publish OCI image
+
+on:
+  push:
+    branches: [main, feat/standalone-server]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+    services:
+      db:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: proxy_manager
+          POSTGRES_PASSWORD: test-db-password
+          POSTGRES_DB: proxy_manager
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U proxy_manager -d proxy_manager"
+          --health-interval 5s --health-timeout 3s --health-retries 12
+    env:
+      DATABASE_URL: postgresql://proxy_manager:test-db-password@localhost:5432/proxy_manager
+      ADMIN_PASSWORD: test-only-admin-password
+      SESSION_KEY: test-only-session-key-with-32-characters
+      COOKIE_SECURE: "false"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Build and start on native architecture
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: |
+          docker build -t proxy-manager:ci .
+          test "$(docker run --rm proxy-manager:ci uname -m)" = "$EXPECTED_ARCH"
+          docker run -d --name proxy-manager --network host -e DATABASE_URL \
+            -e ADMIN_PASSWORD -e SESSION_KEY -e COOKIE_SECURE proxy-manager:ci
+      - name: Test real HTTP endpoints and PostgreSQL
+        run: |
+          docker run --rm --network host -e ADMIN_PASSWORD -e DATABASE_URL \
+            -v "$PWD/tests:/app/tests:ro" proxy-manager:ci python -m unittest discover -s tests -v
+          docker restart proxy-manager
+          docker run --rm --network host -e ADMIN_PASSWORD \
+            -v "$PWD/tests:/app/tests:ro" proxy-manager:ci python tests/assert_restart.py
+      - name: Show application logs after a failure
+        if: failure()
+        run: docker logs proxy-manager || true
+
+  publish:
+    needs: test
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: tags
+        name: Select GHCR tag
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          case "$GITHUB_REF" in
+            refs/heads/main) tag=latest ;;
+            refs/tags/v*) tag="$GITHUB_REF_NAME" ;;
+            *) tag=standalone ;;
+          esac
+          echo "tag=$image:$tag" >> "$GITHUB_OUTPUT"
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          outputs: type=image,push=true,oci-mediatypes=true
+          tags: ${{ steps.tags.outputs.tag }}
+          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
