@@ -27,7 +27,18 @@ docker compose up -d --pull always --wait
 
 支持常见的 Mihomo/Clash YAML 节点列表、Surge 节点列表、常见 URI 及 Base64 URI 列表。Mihomo YAML 节点可直接进入 Mihomo 输出，Surge 节点可以直接进入 Surge 输出。Surge 跨格式转换支持 Shadowsocks（含 simple-obfs）、VMess、Trojan、HTTP(S)、SOCKS5、Hysteria 2、VLESS、TUIC、AnyTLS、Snell 和密码认证的 SSH。部分传输选项需要较新的客户端，预览会提示无法转换的节点数量。Surge 与 Mihomo 的专属匹配语法由对应客户端解释。
 
-GitHub Actions 在 AMD64 与 ARM64 runner 上分别验证镜像及 PostgreSQL。独立开发分支推送 `:standalone`，`main` 推送 `:latest`，`v*` 标签生成对应版本镜像。
+## 测试与发布
+
+功能变更先合并到 `testing`。GitHub Actions 在 AMD64 与 ARM64 runner 上验证镜像及 PostgreSQL，通过后发布 `ghcr.io/jerryscript1401/proxy-manager:testing`。在测试环境验证后，将 `testing` 合并到 `main`。`main` 通过同一套检查后发布 `ghcr.io/jerryscript1401/proxy-manager:latest`。
+
+使用仓库的 Compose 测试 `:testing` 时，可以单独启动一个项目和数据卷，在同一台机器上与稳定版并行运行。
+
+```bash
+PROXY_MANAGER_IMAGE=ghcr.io/jerryscript1401/proxy-manager:testing TEST_PORT=8081 \
+  docker compose -p proxy-manager-testing up -d --pull always --wait
+```
+
+稳定版 Compose 默认使用 `:latest`。在原目录执行 `docker compose up -d --pull always --wait` 更新。
 
 ## 客户端专属配置
 
@@ -36,7 +47,6 @@ GitHub Actions 在 AMD64 与 ARM64 runner 上分别验证镜像及 PostgreSQL。
 - 在策略组的「外部策略」填写 GitHub Raw 地址。Clash / Mihomo 使用带 `proxies` 的 YAML 和 `proxy-providers`，Surge 使用策略列表或含 `[Proxy]` 的配置和 `policy-path`。客户端自行下载，界面的本地节点名称筛选用于上游订阅中的节点。
 - 配置编辑器的「原始配置」提供独立的 Surge INI 与 Clash / Mihomo YAML 编辑区，可以填写客户端支持的 Tailscale、DNS、模块、iOS 等设置。Surge 同名节合并，`[General]` 的同名选项以原始配置为准。Mihomo 的映射按键合并，`proxies`、`proxy-groups` 和 `rules` 列表追加。原始路由排在图形化规则之后，原始配置提供的 `FINAL` 或 `MATCH` 放在末尾并覆盖图形化兜底策略。保存后可预览完整文件。
 
-合并后的主线镜像使用 `:latest` 标签。为现有本地测试环境更新版本，在 Compose 所在目录执行 `docker compose up -d --pull always --wait`。
 
 ## Surge Mac 与本机 Mihomo
 
