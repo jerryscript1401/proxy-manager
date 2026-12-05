@@ -2,10 +2,9 @@ name: Verify and publish OCI image
 
 on:
   push:
-    branches: [main, feat/standalone-server]
-    tags: ["v*"]
+    branches: [main, testing]
   pull_request:
-    branches: [main]
+    branches: [main, testing]
   workflow_dispatch:
 
 permissions:
@@ -67,7 +66,7 @@ jobs:
 
   publish:
     needs: test
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/testing')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -90,8 +89,8 @@ jobs:
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
           case "$GITHUB_REF" in
             refs/heads/main) tag=latest ;;
-            refs/tags/v*) tag="$GITHUB_REF_NAME" ;;
-            *) tag=standalone ;;
+            refs/heads/testing) tag=testing ;;
+            *) exit 1 ;;
           esac
           echo "tag=$image:$tag" >> "$GITHUB_OUTPUT"
       - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
@@ -101,3 +100,4 @@ jobs:
           outputs: type=image,push=true,oci-mediatypes=true
           tags: ${{ steps.tags.outputs.tag }}
           labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          annotations: index:org.opencontainers.image.revision=${{ github.sha }}

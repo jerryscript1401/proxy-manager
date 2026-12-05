@@ -60,47 +60,100 @@ def uri_node(line):
                 if key:
                     node["plugin-opts"][key] = value if flag else True
         return node
-    if scheme not in {"trojan", "vless", "hysteria2", "hy2", "tuic", "socks5", "http", "https"}:
+    if scheme not in {"trojan", "vless", "hysteria2", "hy2", "tuic", "anytls", "snell", "ssh", "socks5", "http", "https"}:
         raise ValueError
     url = urlsplit(line)
     opts = {key: values[0] for key, values in parse_qs(url.query).items()}
     kind = {"hy2": "hysteria2", "https": "http"}.get(scheme, scheme)
-    node = {"name": unquote(url.fragment) or url.hostname, "type": kind,
-            "server": url.hostname, "port": url.port or (443 if scheme == "https" else 80 if scheme == "http" else None)}
+    ports = opts.get("mport") if kind in {"hysteria2", "tuic"} else None
+    default_ports = {"https": 443, "http": 80, "ssh": 22, "hysteria2": 443, "anytls": 443}
+    host = url.hostname
+    try:
+        port = url.port
+    except ValueError:
+        # Hysteria URI authorities can contain a port list or range.
+        port_list = url.netloc.rsplit("@", 1)[-1].rsplit(":", 1)[-1]
+        if kind != "hysteria2" or not re.fullmatch(r"[0-9]{1,5}(?:[-,][0-9]{1,5})+", port_list):
+            raise
+        ports = ports or port_list
+        port = int(re.split("[-,]", port_list, maxsplit=1)[0])
+    node = {"name": unquote(url.fragment) or host, "type": kind, "server": host,
+            "port": port if port is not None else default_ports.get(scheme) or default_ports.get(kind)}
     user = unquote(url.username or "")
-    if kind in {"trojan", "hysteria2"}:
-        node["password"] = user
-    elif kind in {"vless", "tuic"}:
+    password = unquote(url.password) if url.password is not None else None
+    if kind in {"trojan", "hysteria2", "anytls"}:
+        node["password"] = user if password is None else f"{user}:{password}"
+    elif kind == "vless":
         node["uuid"] = user
-    if kind == "tuic":
-        node["password"] = unquote(url.password or "")
-        for key in ("congestion_control", "udp_relay_mode"):
-            if key in opts:
-                node[key.replace("_", "-")] = opts[key]
-    if kind in {"socks5", "http"} and user:
-        node.update(username=user, password=unquote(url.password or ""))
+    elif kind == "tuic":
+        node.update({"token": user} if password is None else {"uuid": user, "password": password})
+        if "congestion_control" in opts:
+            node["congestion-controller"] = opts["congestion_control"]
+        if "udp_relay_mode" in opts:
+            node["udp-relay-mode"] = opts["udp_relay_mode"]
+    elif kind == "snell":
+        node.update(psk=user if password is None else f"{user}:{password}", version=int(opts.get("version", 4)))
+        if opts.get("obfs"):
+            node["obfs-opts"] = {"mode": opts["obfs"], "host": opts.get("obfs-host", "")}
+    elif user:
+        node.update(username=user, password=password or "")
+        if kind == "ssh" and opts.get("hk"):
+            node["host-key"] = [opts["hk"]]
     if kind in {"trojan", "vless"}:
         network = opts.get("type", "tcp")
-        if network != "tcp":
+        if network == "httpupgrade":
+            node.update(network="ws", **{"ws-opts": {
+                "path": opts.get("path", "/"), "headers": {"Host": opts.get("host", host)}, "v2ray-http-upgrade": True,
+            }})
+        elif network == "ws":
+            node.update(network=network, **{"ws-opts": {"path": opts.get("path", "/"), "headers": {"Host": opts.get("host", host)}}})
+        elif network == "grpc":
+            node.update(network=network, **{"grpc-opts": {"grpc-service-name": opts.get("serviceName", "")}})
+        elif network in {"xhttp", "splithttp"}:
+            node.update(network="xhttp", **{"xhttp-opts": {key: opts[key] for key in ("path", "host", "mode") if key in opts}})
+        elif network not in {"tcp", "raw"}:
             node["network"] = network
-        if network == "ws":
-            node["ws-opts"] = {"path": opts.get("path", "/"), "headers": {"Host": opts.get("host", url.hostname)}}
-        if network == "grpc":
-            node["grpc-opts"] = {"grpc-service-name": opts.get("serviceName", "")}
-    if opts.get("security") in {"tls", "reality"} or scheme == "https":
+    security = opts.get("security", "tls" if scheme == "https" else "none")
+    if kind == "vless" and security not in {"none", "tls", "reality"}:
+        raise ValueError
+    if security in {"tls", "reality"} or scheme == "https":
         node["tls"] = True
-    if opts.get("security") == "reality":
+    if security == "reality":
         node["reality-opts"] = {"public-key": opts["pbk"], "short-id": opts.get("sid", "")}
+        if opts.get("pqv"):
+            node["reality-opts"]["mldsa65-verify"] = opts["pqv"]
     if "fp" in opts:
         node["client-fingerprint"] = opts["fp"]
-    if "sni" in opts:
-        node["servername" if kind == "vless" else "sni"] = opts["sni"]
+    sni = opts.get("sni") or opts.get("peer")
+    if sni:
+        node["servername" if kind == "vless" else "sni"] = sni
+    if opts.get("alpn"):
+        node["alpn"] = [option for item in re.split(r"[,|]", opts["alpn"]) if (option := item.strip())]
+    if pin := opts.get("pinSHA256") or opts.get("pcs"):
+        node["fingerprint"] = pin
+    if opts.get("vcn"):
+        node["name-cert-verify"] = opts["vcn"]
     if opts.get("insecure") == "1" or opts.get("allowInsecure") == "1":
         node["skip-cert-verify"] = True
-    if kind == "hysteria2" and opts.get("obfs") == "salamander":
-        node.update(obfs="salamander", **{"obfs-password": opts.get("obfs-password", "")})
-    if kind == "vless" and opts.get("flow"):
-        node["flow"] = opts["flow"]
+    if ports:
+        node["ports"] = ports
+    if kind == "hysteria2" and opts.get("obfs"):
+        node.update(obfs=opts["obfs"], **{"obfs-password": opts.get("obfs-password", "")})
+    if kind == "vless":
+        for key in ("flow", "encryption"):
+            if opts.get(key):
+                node[key] = opts[key]
+        if node.get("network") == "grpc":
+            for uri_key, key in (("authority", "grpc-authority"), ("mode", "grpc-mode")):
+                if opts.get(uri_key) and opts[uri_key] != "gun":
+                    node["grpc-opts"][key] = opts[uri_key]
+        if node.get("network") == "xhttp" and opts.get("extra"):
+            extra = json.loads(opts["extra"])
+            if not isinstance(extra, dict):
+                raise ValueError
+            # Keep client-specific settings visible to the exporter: an unknown
+            # option must not become a different Surge transport.
+            node["xhttp-opts"].update({XHTTP_URI_KEYS.get(key, key): value for key, value in extra.items()})
     return node
 
 
@@ -189,7 +242,7 @@ def parse_nodes(content):
         elif "=" in line:
             name, body = (part.strip() for part in line.split("=", 1))
             parts = [part.strip() for part in body.split(",", 3)]
-            if len(parts) < 3 or not parts[0] or not parts[1] or not parts[2].isdigit():
+            if len(parts) < 3 or not parts[0] or parts[0].lower() == "external" or not parts[1] or not parts[2].isdigit():
                 continue
             port = int(parts[2]) if len(parts[2]) <= 5 else 0
             if not 0 < port < 65536:
@@ -201,58 +254,247 @@ def parse_nodes(content):
     return nodes
 
 
+# Surge fields documented under the respective protocol. Client-specific options
+# that change the transport or verification must be mapped or left to Mihomo.
+SURGE_TRANSPORTS = {
+    "vless": {"tcp", "ws", "grpc", "xhttp"},
+    "vmess": {"tcp", "ws"},
+    "trojan": {"tcp", "ws"},
+}
+SURGE_KINDS = {"ss", "trojan", "http", "socks5", "vmess", "hysteria2", "vless", "tuic", "anytls", "snell", "ssh"}
+SURGE_SS_CIPHERS = {
+    "2022-blake3-aes-128-gcm", "2022-blake3-aes-256-gcm",
+    "aes-128-gcm", "aes-192-gcm", "aes-256-gcm", "chacha20-ietf-poly1305", "xchacha20-ietf-poly1305",
+    "rc4", "rc4-md5", "aes-128-cfb", "aes-192-cfb", "aes-256-cfb",
+    "aes-128-ctr", "aes-192-ctr", "aes-256-ctr", "salsa20", "chacha20", "chacha20-ietf", "none",
+}
+
+# For XHTTP the same option has different names in Mihomo, Xray share
+# links, and Surge profiles.
+XHTTP_OPTIONS = (
+    ("x-padding-bytes", "xPaddingBytes", "padding-bytes"),
+    ("x-padding-obfs-mode", "xPaddingObfsMode", "padding-obfs"),
+    ("x-padding-key", "xPaddingKey", "padding-key"),
+    ("x-padding-header", "xPaddingHeader", "padding-header"),
+    ("x-padding-placement", "xPaddingPlacement", "padding-placement"),
+    ("x-padding-method", "xPaddingMethod", "padding-method"),
+    ("uplink-http-method", "uplinkHTTPMethod", "uplink-method"),
+    ("session-placement", "sessionPlacement", "session-placement"),
+    ("session-key", "sessionKey", "session-key"),
+    ("session-table", "sessionIDTable", "session-table"),
+    ("session-length", "sessionIDLength", "session-length"),
+    ("seq-placement", "seqPlacement", "seq-placement"),
+    ("seq-key", "seqKey", "seq-key"),
+    ("uplink-data-placement", "uplinkDataPlacement", "uplink-data-placement"),
+    ("uplink-data-key", "uplinkDataKey", "uplink-data-key"),
+    ("uplink-chunk-size", "uplinkChunkSize", "uplink-chunk-size"),
+    ("no-grpc-header", "noGRPCHeader", "no-grpc-header"),
+    ("sc-max-each-post-bytes", "scMaxEachPostBytes", "max-each-post-bytes"),
+    ("sc-min-posts-interval-ms", "scMinPostsIntervalMs", "min-posts-interval"),
+)
+XHTTP_URI_KEYS = {uri: mihomo for mihomo, uri, _ in XHTTP_OPTIONS}
+
+
+def header_pairs(headers):
+    if any(":" in key or "|" in key or "|" in value for key, value in headers.items()):
+        raise ValueError
+    return "|".join(f"{key}:{value}" for key, value in headers.items())
+
+
+def surge_transport(proxy, kind, reality):
+    network = proxy.get("network") or "tcp"
+    if network not in SURGE_TRANSPORTS.get(kind, {"tcp"}):
+        raise ValueError
+    if kind == "vless":
+        flow = proxy.get("flow") or ""
+        encrypted = proxy.get("encryption") not in (None, "", "none")
+        if (flow not in ("", "xtls-rprx-vision", "xtls-rprx-vision-udp443")
+                or proxy.get("packet-encoding") not in (None, "", "xudp")):
+            raise ValueError
+        if flow and (network == "grpc" or (not encrypted and (network != "tcp" or not (reality or proxy.get("tls"))))):
+            raise ValueError
+    if network == "ws":
+        opts = proxy.get("ws-opts") or {}
+        if reality or any(value for key, value in opts.items() if key not in {"path", "headers", "v2ray-http-upgrade"}):
+            raise ValueError
+        return {
+            "ws": True, "ws-path": opts.get("path"),
+            "ws-headers": header_pairs(opts.get("headers") or {}),
+            "ws-http-upgrade": True if opts.get("v2ray-http-upgrade") else None,
+        }
+    if network == "grpc":
+        opts = proxy.get("grpc-opts") or {}
+        names = {"grpc-service-name", "grpc-authority", "grpc-mode"}
+        if not (reality or proxy.get("tls")) or any(value for key, value in opts.items() if key not in names):
+            raise ValueError
+        return {"grpc": True, **{key: value for key, value in opts.items() if key in names}}
+    if network == "xhttp":
+        opts = proxy.get("xhttp-opts") or {}
+        fields = {mihomo: surge for mihomo, _, surge in XHTTP_OPTIONS}
+        if any(value for key, value in opts.items() if key not in {"path", "host", "mode", "headers"} and key not in fields):
+            raise ValueError
+        return {
+            "xhttp": True, "xhttp-path": opts.get("path"), "xhttp-host": opts.get("host"),
+            "xhttp-mode": opts.get("mode"), "xhttp-headers": header_pairs(opts.get("headers") or {}),
+            **{f"xhttp-{fields[key]}": value for key, value in opts.items() if key in fields},
+        }
+    return {}
+
+
+def surge_quic(proxy):
+    options = {}
+    if proxy.get("ports"):
+        ports = re.split(r"[,;]", str(proxy["ports"]))
+        for item in ports:
+            if not re.fullmatch(r"[0-9]{1,5}(?:-[0-9]{1,5})?", item.strip()):
+                raise ValueError
+            ends = list(map(int, item.strip().split("-")))
+            if not 1 <= ends[0] <= ends[-1] <= 65535:
+                raise ValueError
+        options["port-hopping"] = ";".join(item.strip() for item in ports)
+    if proxy.get("hop-interval"):
+        interval = str(proxy["hop-interval"])
+        if not interval.isascii() or not interval.isdecimal() or len(interval) > 9 or int(interval) < 1:
+            raise ValueError
+        options["port-hopping-interval"] = interval
+    return options
+
+
+def surge_auth(proxy, kind):
+    password = proxy.get("password")
+    if kind == "ss":
+        cipher = proxy.get("cipher")
+        if cipher not in SURGE_SS_CIPHERS or (cipher != "none" and not password):
+            raise ValueError
+        options = {"encrypt-method": cipher, "password": password, "udp-port": proxy.get("udp-port")}
+        if proxy.get("plugin"):
+            obfs = proxy.get("plugin-opts") or {}
+            if proxy["plugin"] != "obfs" or obfs.get("mode") not in {"http", "tls"} or set(obfs) - {"mode", "host", "uri"}:
+                raise ValueError
+            options.update({"obfs": obfs["mode"], "obfs-host": obfs.get("host"), "obfs-uri": obfs.get("uri")})
+        return kind, options
+    if kind == "vmess":
+        cipher = proxy.get("cipher", "auto")
+        if not proxy.get("uuid") or proxy.get("alterId", 0) != 0 or cipher not in {"auto", "aes-128-gcm", "chacha20-poly1305"}:
+            raise ValueError
+        cipher = {"auto": None, "chacha20-poly1305": "chacha20-ietf-poly1305"}.get(cipher, cipher)
+        return kind, {"username": proxy["uuid"], "vmess-aead": True, "encrypt-method": cipher}
+    if kind == "vless":
+        encryption = proxy.get("encryption")
+        if not proxy.get("uuid") or (encryption not in (None, "", "none") and not encryption.startswith("mlkem768x25519plus.")):
+            raise ValueError
+        return kind, {"username": proxy["uuid"], "flow": proxy.get("flow"), "encryption": encryption}
+    if kind == "tuic":
+        if proxy.get("token") and not (proxy.get("uuid") or password):
+            return "tuic", {"token": proxy["token"]}
+        if not proxy.get("token") and proxy.get("uuid") and password:
+            return "tuic-v5", {"uuid": proxy["uuid"], "password": password}
+        raise ValueError
+    if kind == "snell":
+        version = proxy.get("version") or 4
+        obfs = proxy.get("obfs-opts") or {}
+        if (not proxy.get("psk") or type(version) is not int or not 1 <= version <= 6
+                or proxy.get("userkey") or set(obfs) - {"mode", "host"}):
+            raise ValueError
+        mode = obfs.get("mode")
+        if mode and (version == 6 or mode not in ({"http", "tls"} if version <= 3 else {"http"})):
+            raise ValueError
+        return kind, {"psk": proxy["psk"], "version": version, "obfs": mode, "obfs-host": obfs.get("host"),
+                      "reuse": proxy.get("reuse") if version >= 4 else None, "mode": proxy.get("mode") if version == 6 else None}
+    if kind == "ssh":
+        # Key-based SSH needs an explicit Surge Keystore section.
+        if proxy.get("private-key") or not (proxy.get("username") and password):
+            raise ValueError
+        entries = proxy.get("host-key") or []
+        if entries and (not isinstance(entries, list) or any(" " not in key for key in entries)):
+            raise ValueError
+        return kind, {"username": proxy["username"], "password": password, "server-fingerprint": entries}
+    if kind in {"trojan", "anytls", "hysteria2"} and not password:
+        raise ValueError
+    return kind, {"username": proxy.get("username"), "password": password}
+
+
+def surge_tls(proxy, kind, reality):
+    if proxy.get("certificate") or proxy.get("private-key") or proxy.get("ech-opts"):
+        raise ValueError
+    if reality:
+        if kind != "vless" or not reality.get("public-key") or set(reality) - {"public-key", "short-id", "mldsa65-verify"}:
+            raise ValueError
+        if any(proxy.get(key) for key in ("fingerprint", "name-cert-verify", "skip-cert-verify")):
+            raise ValueError
+    fingerprint = proxy.get("fingerprint")
+    if fingerprint:
+        fingerprint = fingerprint.replace(":", "").lower()
+        if not re.fullmatch(r"[a-f0-9]{64}", fingerprint):
+            raise ValueError
+    protocols = proxy.get("alpn")
+    if protocols and (not isinstance(protocols, list) or any(not re.fullmatch(r"[A-Za-z0-9._/+-]+", item) for item in protocols)):
+        raise ValueError
+    return {
+        "sni": "off" if kind == "tuic" and proxy.get("disable-sni") else proxy.get("sni") or proxy.get("servername"),
+        "skip-cert-verify": proxy.get("skip-cert-verify"),
+        "server-cert-verify-name": proxy.get("name-cert-verify"),
+        "server-cert-fingerprint-sha256": fingerprint, "alpn": protocols,
+        "tls": True if kind in {"vmess", "vless"} and not reality and proxy.get("tls") else None,
+        "reality-public-key": reality.get("public-key"), "reality-short-id": reality.get("short-id"),
+        "reality-mldsa65-verify": reality.get("mldsa65-verify"),
+    }
+
+
+def surge_option(key, value):
+    if isinstance(value, bool):
+        value = str(value).lower()
+    if isinstance(value, list):
+        if any(not isinstance(item, str) or "," in item or '"' in item for item in value):
+            raise ValueError
+        value = ",".join(value)
+        if not value or re.search(r"[\x00-\x1f]", value):
+            raise ValueError
+        return f'{key}="{value}"'
+    if not isinstance(value, (str, int, float)) or re.search(r'[,\x00-\x1f"]', str(value)):
+        raise ValueError
+    return f"{key}={value}"
+
+
 def to_surge(node):
     if node.get("surge"):
-        return node["surge"]
+        body = node["surge"]
+        # An upstream subscription must not be able to launch a Mac process.
+        return None if body.partition(",")[0].strip().lower() == "external" else body
     proxy = node.get("mihomo") or {}
     kind = proxy.get("type")
-    if kind not in {"ss", "trojan", "http", "socks5", "vmess", "hysteria2"}:
-        return None
-    if proxy.get("plugin") or proxy.get("reality-opts") or proxy.get("obfs"):
-        return None
-    network = proxy.get("network", "tcp")
-    if network not in {"tcp", "ws"} or (network == "ws" and kind != "vmess"):
-        return None
-    if kind in {"http", "socks5"} and proxy.get("tls"):
-        kind = {"http": "https", "socks5": "socks5-tls"}[kind]
-    parts = [kind, proxy["server"], proxy["port"]]
-    if any(re.search(r"[,\r\n]", str(value)) for value in parts):
-        return None
-
-    def option(key, value):
-        if value is None or value == "":
-            return
-        if isinstance(value, bool):
-            value = str(value).lower()
-        if re.search(r"[,\r\n]", str(value)):
-            raise ValueError
-        parts.append(f"{key}={value}")
-
     try:
-        if kind == "ss":
-            option("encrypt-method", proxy.get("cipher"))
-        if kind == "vmess":
-            if proxy.get("alterId", 0) != 0:
+        if (kind not in SURGE_KINDS or (kind != "ss" and proxy.get("plugin")) or proxy.get("dialer-proxy")
+                or (proxy.get("smux") or {}).get("enabled")):
+            return None
+        reality = proxy.get("reality-opts") or {}
+        wire_kind, options = surge_auth(proxy, kind)
+        options.update(surge_tls(proxy, kind, reality))
+        options.update(surge_transport(proxy, kind, reality))
+        if kind in {"http", "socks5"} and proxy.get("tls"):
+            wire_kind = {"http": "https", "socks5": "socks5-tls"}[kind]
+        if kind in {"ss", "socks5"}:
+            options["udp-relay"] = proxy.get("udp")
+        if kind in {"tuic", "hysteria2"}:
+            options.update(surge_quic(proxy))
+        if kind == "hysteria2":
+            if proxy.get("realm-opts") or proxy.get("obfs-min-packet-size") or proxy.get("obfs-max-packet-size"):
                 return None
-            option("username", proxy.get("uuid"))
-            option("vmess-aead", True)
-        else:
-            option("username", proxy.get("username"))
-        option("password", proxy.get("password"))
-        option("sni", proxy.get("sni") or proxy.get("servername"))
-        option("skip-cert-verify", proxy.get("skip-cert-verify"))
-        if kind == "vmess" and proxy.get("tls"):
-            option("tls", True)
-        if kind in {"ss", "socks5", "socks5-tls", "vmess"}:
-            option("udp-relay", proxy.get("udp"))
-        if network == "ws":
-            opts = proxy.get("ws-opts", {})
-            if set(opts) - {"path", "headers"}:
-                return None
-            option("ws", True)
-            option("ws-path", opts.get("path"))
-            headers = opts.get("headers", {})
-            option("ws-headers", "|".join(f"{key}:{value}" for key, value in headers.items()))
+            obfs = proxy.get("obfs")
+            if obfs:
+                if obfs not in {"salamander", "gecko"} or not proxy.get("obfs-password"):
+                    return None
+                options[f"{obfs}-password"] = proxy["obfs-password"]
+            if proxy.get("down"):
+                bandwidth = re.fullmatch(r"(\d+)(?:\s*Mbps)?", str(proxy["down"]), re.IGNORECASE)
+                if not bandwidth:
+                    return None
+                options["download-bandwidth"] = bandwidth[1]
+        host, port = proxy["server"], proxy["port"]
+        if re.search(r'[,\s"\x00-\x1f]', host):
+            return None
+        parts = [wire_kind, host, str(port)]
+        parts.extend(surge_option(key, value) for key, value in options.items() if value not in (None, "", []))
     except (ValueError, TypeError, AttributeError):
         return None
-    return ", ".join(map(str, parts))
+    return ", ".join(parts)
