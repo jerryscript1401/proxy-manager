@@ -128,6 +128,7 @@ const messages = {
   "輸出預覽": ["输出预览", "Export preview"],
   "選擇客戶端以產生預覽。": ["选择客户端以生成预览。", "Choose a client to generate a preview."],
   "輸出 {count} 個節點 · 略過 {skipped} 個不支援的節點": ["输出 {count} 个节点 · 跳过 {skipped} 个不支持的节点", "{count} nodes exported · {skipped} unsupported nodes skipped"],
+  "略過的協定：{protocols}": ["跳过的协议：{protocols}", "Skipped protocols: {protocols}"],
   "下載檔案": ["下载文件", "Download file"],
   "操作失敗，請稍後再試。": ["操作失败，请稍后再试。", "The operation failed. Try again."],
 };

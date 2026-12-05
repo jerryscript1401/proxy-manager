@@ -1,11 +1,31 @@
 """Parse subscription formats and render client-supported node types."""
 import base64
 import binascii
+import ipaddress
 import json
 import re
 from urllib.parse import parse_qs, unquote, urlsplit
 
 import yaml
+
+
+# Increment when existing source snapshots need to be parsed again.
+PARSER_VERSION = 1
+TEXT_FIELDS = {"password", "username", "uuid", "cipher", "token", "psk", "obfs-password", "short-id"}
+
+
+class SubscriptionLoader(yaml.SafeLoader):
+    def construct_mapping(self, node, deep=False):
+        # YAML 1.1 treats some bare passwords as booleans or octal numbers.
+        if not isinstance(node, yaml.MappingNode):
+            return super().construct_mapping(node, deep=deep)
+        for key, value in node.value:
+            if (isinstance(key, yaml.ScalarNode) and key.value in TEXT_FIELDS
+                    and isinstance(value, yaml.ScalarNode) and value.tag in {
+                        "tag:yaml.org,2002:bool", "tag:yaml.org,2002:int", "tag:yaml.org,2002:float",
+                    }):
+                value.tag = "tag:yaml.org,2002:str"
+        return super().construct_mapping(node, deep=deep)
 
 
 def decode64(value):
@@ -15,22 +35,33 @@ def decode64(value):
 
 def uri_node(line):
     scheme, _, rest = line.partition("://")
-    if scheme == "vmess":
-        config = json.loads(decode64(rest))
-        if not isinstance(config, dict):
-            raise ValueError
+    scheme = scheme.lower()
+    if scheme == "vmess" and "@" not in rest.split("?", 1)[0].split("#", 1)[0]:
+        encoded, separator, label = rest.partition("#")
+        encoded, query_sep, query = encoded.partition("?")
+        decoded = decode64(unquote(encoded))
+        if not decoded.lstrip().startswith("{"):
+            if "@" not in decoded:
+                raise ValueError
+            # Shadowrocket encodes the URI authority rather than a JSON object.
+            return uri_node("vmess://" + decoded + (query_sep + query if query_sep else "") + (separator + label if separator else ""))
+        config = json.loads(decoded)
         node = {
-            "name": config.get("ps") or config.get("add"), "type": scheme,
+            "name": unquote(label) or config.get("ps") or config.get("add"), "type": scheme,
             "server": config.get("add"), "port": int(config["port"]),
             "uuid": config["id"], "alterId": int(config.get("aid") or 0),
             "cipher": config.get("scy") or "auto",
-            "tls": config.get("tls") == "tls",
+            "tls": config.get("tls") in ("tls", "true", True),
         }
-        network = config.get("net") or "tcp"
-        if network != "tcp":
-            node["network"] = network
         if config.get("sni"):
             node["servername"] = config["sni"]
+        network = config.get("net") or "tcp"
+        if network == "httpupgrade":
+            node.update(network="ws", **{"ws-opts": {"path": config.get("path") or "/",
+                        "headers": {"Host": config.get("host") or node["server"]}, "v2ray-http-upgrade": True}})
+            return node
+        if network not in {"tcp", "raw"}:
+            node["network"] = network
         if network == "ws":
             node["ws-opts"] = {"path": config.get("path") or "/", "headers": {"Host": config.get("host") or node["server"]}}
         if network == "grpc":
@@ -60,9 +91,9 @@ def uri_node(line):
                 if key:
                     node["plugin-opts"][key] = value if flag else True
         return node
-    if scheme not in {"trojan", "vless", "hysteria2", "hy2", "tuic", "anytls", "snell", "ssh", "socks5", "http", "https"}:
+    if scheme not in {"vmess", "trojan", "vless", "hysteria2", "hy2", "tuic", "anytls", "snell", "ssh", "socks5", "http", "https"}:
         raise ValueError
-    url = urlsplit(line)
+    url = urlsplit(scheme + "://" + rest)
     opts = {key: values[0] for key, values in parse_qs(url.query).items()}
     kind = {"hy2": "hysteria2", "https": "http"}.get(scheme, scheme)
     ports = opts.get("mport") if kind in {"hysteria2", "tuic"} else None
@@ -85,6 +116,11 @@ def uri_node(line):
         node["password"] = user if password is None else f"{user}:{password}"
     elif kind == "vless":
         node["uuid"] = user
+    elif kind == "vmess":
+        node.update(uuid=password if password is not None else user,
+                    cipher=opts.get("scy") or opts.get("method") or opts.get("encryption")
+                    or (user if password is not None else "auto"),
+                    alterId=int(opts.get("alterId") or opts.get("aid") or 0))
     elif kind == "tuic":
         node.update({"token": user} if password is None else {"uuid": user, "password": password})
         if "congestion_control" in opts:
@@ -99,14 +135,16 @@ def uri_node(line):
         node.update(username=user, password=password or "")
         if kind == "ssh" and opts.get("hk"):
             node["host-key"] = [opts["hk"]]
-    if kind in {"trojan", "vless"}:
-        network = opts.get("type", "tcp")
+    if kind in {"vmess", "trojan", "vless"}:
+        network = opts.get("type") or opts.get("network") or opts.get("obfs") or "tcp"
+        if kind == "vmess" and network in {"websocket", "webSocket"}:
+            network = "ws"
         if network == "httpupgrade":
             node.update(network="ws", **{"ws-opts": {
                 "path": opts.get("path", "/"), "headers": {"Host": opts.get("host", host)}, "v2ray-http-upgrade": True,
             }})
         elif network == "ws":
-            node.update(network=network, **{"ws-opts": {"path": opts.get("path", "/"), "headers": {"Host": opts.get("host", host)}}})
+            node.update(network=network, **{"ws-opts": {"path": opts.get("path", "/"), "headers": {"Host": opts.get("host") or opts.get("obfsParam") or host}}})
         elif network == "grpc":
             node.update(network=network, **{"grpc-opts": {"grpc-service-name": opts.get("serviceName", "")}})
         elif network in {"xhttp", "splithttp"}:
@@ -116,7 +154,7 @@ def uri_node(line):
     security = opts.get("security", "tls" if scheme == "https" else "none")
     if kind == "vless" and security not in {"none", "tls", "reality"}:
         raise ValueError
-    if security in {"tls", "reality"} or scheme == "https":
+    if security in {"tls", "reality"} or scheme == "https" or (kind == "vmess" and opts.get("tls") == "1"):
         node["tls"] = True
     if security == "reality":
         node["reality-opts"] = {"public-key": opts["pbk"], "short-id": opts.get("sid", "")}
@@ -126,14 +164,14 @@ def uri_node(line):
         node["client-fingerprint"] = opts["fp"]
     sni = opts.get("sni") or opts.get("peer")
     if sni:
-        node["servername" if kind == "vless" else "sni"] = sni
+        node["servername" if kind in {"vmess", "vless"} else "sni"] = sni
     if opts.get("alpn"):
         node["alpn"] = [option for item in re.split(r"[,|]", opts["alpn"]) if (option := item.strip())]
     if pin := opts.get("pinSHA256") or opts.get("pcs"):
         node["fingerprint"] = pin
     if opts.get("vcn"):
         node["name-cert-verify"] = opts["vcn"]
-    if opts.get("insecure") == "1" or opts.get("allowInsecure") == "1":
+    if any(opts.get(key) in {"1", "true"} for key in ("insecure", "allowInsecure")):
         node["skip-cert-verify"] = True
     if ports:
         node["ports"] = ports
@@ -157,34 +195,77 @@ def uri_node(line):
     return node
 
 
+def split_surge_options(body):
+    fields = []
+    start = 0
+    quoted = escape = False
+    for index, char in enumerate(body):
+        if escape:
+            escape = False
+        elif quoted and char == "\\":
+            escape = True
+        elif char == '"':
+            quoted = not quoted
+        elif char == "," and not quoted:
+            fields.append(body[start:index].strip())
+            start = index + 1
+    if quoted or escape:
+        raise ValueError
+    fields.append(body[start:].strip())
+    return fields
+
+
 def surge_node(body):
     """Translate a conservative subset while keeping original Surge options."""
-    parts = [part.strip() for part in body.split(",")]
+    try:
+        parts = split_surge_options(body)
+    except ValueError:
+        return None
     if len(parts) < 3:
         return None
     kind, host, port, *extra = parts
     kind = {"https": "http", "socks5-tls": "socks5"}.get(kind, kind)
-    if kind not in {"ss", "trojan", "http", "socks5", "vmess", "hysteria2"}:
+    if kind not in {"ss", "trojan", "http", "socks5", "vmess", "hysteria2", "anytls"}:
         return None
-    options = dict(part.split("=", 1) for part in extra if "=" in part)
+    options = {}
+    for part in extra:
+        key, separator, value = part.partition("=")
+        if not separator:
+            return None
+        value = value.strip()
+        try:
+            options[key.strip()] = json.loads(value) if value.startswith('"') else value
+        except ValueError:
+            return None
     if set(options) - {"encrypt-method", "password", "username", "sni", "tls", "skip-cert-verify",
-                       "udp-relay", "vmess-aead", "ws", "ws-path", "ws-headers"}:
-        return None
-    if any(option and "=" not in option for option in extra):
+                       "udp-relay", "vmess-aead", "ws", "ws-path", "ws-headers", "ws-http-upgrade",
+                       "alpn", "server-cert-verify-name", "server-cert-fingerprint-sha256"}:
         return None
     try:
         proxy = {"type": kind, "server": host, "port": int(port)}
     except ValueError:
         return None
     for old, new in {"encrypt-method": "cipher", "password": "password", "username": "username",
-                     "sni": "sni" if kind in {"trojan", "hysteria2"} else "servername"}.items():
+                     "sni": "sni" if kind in {"trojan", "hysteria2", "anytls"} else "servername",
+                     "server-cert-verify-name": "name-cert-verify", "server-cert-fingerprint-sha256": "fingerprint"}.items():
         if old in options:
             proxy[new] = options[old]
     if kind == "vmess":
-        proxy.update(uuid=proxy.pop("username", ""), alterId=0 if options.get("vmess-aead", "true") == "true" else 16, cipher="auto")
+        cipher = {"chacha20-ietf-poly1305": "chacha20-poly1305"}.get(proxy.get("cipher"), proxy.get("cipher", "auto"))
+        proxy.update(uuid=proxy.pop("username", ""), alterId=0 if options.get("vmess-aead", "false") == "true" else 1, cipher=cipher)
+    if kind == "anytls" and proxy.get("sni") == "off":
+        verify_name = proxy.get("name-cert-verify") or host
+        try:
+            proxy["sni"] = str(ipaddress.ip_address(verify_name.strip("[]")))
+        except ValueError:
+            return None
+    if options.get("alpn"):
+        proxy["alpn"] = [value.strip() for value in options["alpn"].split(",")]
     if options.get("ws") == "true":
         headers = dict(item.split(":", 1) for item in options.get("ws-headers", "").split("|") if ":" in item)
         proxy.update(network="ws", **{"ws-opts": {"path": options.get("ws-path", "/"), "headers": headers}})
+        if options.get("ws-http-upgrade") == "true":
+            proxy["ws-opts"]["v2ray-http-upgrade"] = True
     if options.get("tls") == "true" or parts[0] in {"https", "socks5-tls"}:
         proxy["tls"] = True
     for old, new in (("skip-cert-verify", "skip-cert-verify"), ("udp-relay", "udp")):
@@ -214,10 +295,21 @@ def parse_nodes(content):
             if any(isinstance(token, (yaml.tokens.AnchorToken, yaml.tokens.AliasToken))
                    for token in yaml.scan(content, Loader=yaml.SafeLoader)):
                 raise ValueError("订阅 YAML 不支持锚点和别名")
-            root = yaml.safe_load(content)
+            root = yaml.load(content, Loader=SubscriptionLoader)
             if isinstance(root, dict) and isinstance(root.get("proxies"), list):
-                return [{"name": proxy["name"], "mihomo": proxy}
-                        for proxy in root["proxies"] if plausible(proxy)]
+                nodes = []
+                for proxy in root["proxies"]:
+                    if not isinstance(proxy, dict):
+                        continue
+                    kind = proxy.get("type")
+                    port = proxy.get("port")
+                    if isinstance(kind, str):
+                        proxy["type"] = kind.strip().lower()
+                    if isinstance(port, str) and re.fullmatch(r"[0-9]{1,5}", port.strip()):
+                        proxy["port"] = int(port)
+                    if plausible(proxy):
+                        nodes.append({"name": proxy["name"], "mihomo": proxy})
+                return nodes
         except (yaml.YAMLError, RecursionError):
             raise ValueError("无效的 Mihomo YAML") from None
     nodes = []
@@ -315,7 +407,9 @@ def surge_transport(proxy, kind, reality):
             raise ValueError
     if network == "ws":
         opts = proxy.get("ws-opts") or {}
-        if reality or any(value for key, value in opts.items() if key not in {"path", "headers", "v2ray-http-upgrade"}):
+        known = {"path", "headers", "v2ray-http-upgrade", "max-early-data", "early-data-header-name"}
+        if (reality or any(value for key, value in opts.items() if key not in known)
+                or (opts.get("max-early-data") and not opts.get("v2ray-http-upgrade"))):
             raise ValueError
         return {
             "ws": True, "ws-path": opts.get("path"),
@@ -374,11 +468,20 @@ def surge_auth(proxy, kind):
             options.update({"obfs": obfs["mode"], "obfs-host": obfs.get("host"), "obfs-uri": obfs.get("uri")})
         return kind, options
     if kind == "vmess":
-        cipher = proxy.get("cipher", "auto")
-        if not proxy.get("uuid") or proxy.get("alterId", 0) != 0 or cipher not in {"auto", "aes-128-gcm", "chacha20-poly1305"}:
+        cipher = (proxy.get("cipher") or "auto").strip().lower()
+        aid = proxy.get("alterId", 0)
+        if not proxy.get("uuid") or not re.fullmatch(r"[0-9]{1,5}", str(aid)) or int(aid) > 65535:
             raise ValueError
-        cipher = {"auto": None, "chacha20-poly1305": "chacha20-ietf-poly1305"}.get(cipher, cipher)
-        return kind, {"username": proxy["uuid"], "vmess-aead": True, "encrypt-method": cipher}
+        # VMess servers read the client's cipher from its request. Keep the
+        # previous AES-GCM fallback for none/zero, which Surge cannot declare.
+        ciphers = {
+            "auto": None, "none": "aes-128-gcm", "zero": "aes-128-gcm",
+            "aes-128-gcm": "aes-128-gcm", "chacha20-poly1305": "chacha20-ietf-poly1305",
+            "chacha20-ietf-poly1305": "chacha20-ietf-poly1305",
+        }
+        if cipher not in ciphers:
+            raise ValueError
+        return kind, {"username": proxy["uuid"], "vmess-aead": int(aid) == 0, "encrypt-method": ciphers[cipher]}
     if kind == "vless":
         encryption = proxy.get("encryption")
         if not proxy.get("uuid") or (encryption not in (None, "", "none") and not encryption.startswith("mlkem768x25519plus.")):
@@ -415,7 +518,8 @@ def surge_auth(proxy, kind):
 
 
 def surge_tls(proxy, kind, reality):
-    if proxy.get("certificate") or proxy.get("private-key") or proxy.get("ech-opts"):
+    ech = proxy.get("ech-opts") or {}
+    if proxy.get("certificate") or proxy.get("private-key") or ech.get("enable"):
         raise ValueError
     if reality:
         if kind != "vless" or not reality.get("public-key") or set(reality) - {"public-key", "short-id", "mldsa65-verify"}:
@@ -428,12 +532,27 @@ def surge_tls(proxy, kind, reality):
         if not re.fullmatch(r"[a-f0-9]{64}", fingerprint):
             raise ValueError
     protocols = proxy.get("alpn")
+    if isinstance(protocols, str):
+        protocols = [item.strip() for item in re.split(r"[,|]", protocols) if item.strip()]
     if protocols and (not isinstance(protocols, list) or any(not re.fullmatch(r"[A-Za-z0-9._/+-]+", item) for item in protocols)):
         raise ValueError
+    sni = proxy.get("sni") or proxy.get("servername")
+    verify_name = proxy.get("name-cert-verify")
+    if kind == "tuic" and proxy.get("disable-sni"):
+        sni = "off"
+    if kind == "anytls" and sni:
+        try:
+            ip = str(ipaddress.ip_address(sni))
+        except ValueError:
+            pass
+        else:
+            sni = "off"
+            if not verify_name and ip != proxy["server"]:
+                verify_name = ip
     return {
-        "sni": "off" if kind == "tuic" and proxy.get("disable-sni") else proxy.get("sni") or proxy.get("servername"),
+        "sni": sni,
         "skip-cert-verify": proxy.get("skip-cert-verify"),
-        "server-cert-verify-name": proxy.get("name-cert-verify"),
+        "server-cert-verify-name": verify_name,
         "server-cert-fingerprint-sha256": fingerprint, "alpn": protocols,
         "tls": True if kind in {"vmess", "vless"} and not reality and proxy.get("tls") else None,
         "reality-public-key": reality.get("public-key"), "reality-short-id": reality.get("short-id"),
@@ -445,14 +564,19 @@ def surge_option(key, value):
     if isinstance(value, bool):
         value = str(value).lower()
     if isinstance(value, list):
-        if any(not isinstance(item, str) or "," in item or '"' in item for item in value):
+        if any(not isinstance(item, str) or "," in item for item in value):
             raise ValueError
         value = ",".join(value)
-        if not value or re.search(r"[\x00-\x1f]", value):
+        if re.search(r"[\x00-\x1f]", value):
             raise ValueError
-        return f'{key}="{value}"'
-    if not isinstance(value, (str, int, float)) or re.search(r'[,\x00-\x1f"]', str(value)):
+        return f"{key}={json.dumps(value, ensure_ascii=False)}"
+    if not isinstance(value, (str, int, float)):
         raise ValueError
+    value = str(value)
+    if re.search(r"[\x00-\x1f]", value):
+        raise ValueError
+    if value != value.strip() or re.search(r'[,"\\]|\s(?:[;#]|//)', value):
+        value = json.dumps(value, ensure_ascii=False)
     return f"{key}={value}"
 
 

@@ -1,3 +1,5 @@
+import re
+from collections import Counter
 from fnmatch import fnmatchcase
 from hashlib import sha256
 
@@ -25,7 +27,7 @@ def safe_name(name):
 def select_nodes(source_rows, target, reserved=(), sort=False):
     nodes = {}
     occupied = {name.casefold() for name in BUILTINS | set(reserved)}
-    unsupported = 0
+    unsupported = Counter()
     for row in source_rows:
         source = Source.model_validate(row["spec"])
         for node in row["nodes"] or []:
@@ -34,7 +36,10 @@ def select_nodes(source_rows, target, reserved=(), sort=False):
                 continue
             value = to_surge(node) if target == "surge" else node.get("mihomo")
             if not value:
-                unsupported += 1
+                proxy = node.get("mihomo") or {}
+                kind = proxy.get("type") or (node.get("surge") or "").partition(",")[0].strip()
+                kind = kind.lower() if isinstance(kind, str) and re.fullmatch(r"[A-Za-z0-9-]{1,30}", kind) else "unknown"
+                unsupported[kind] += 1
                 continue
             name = safe_name(source.filters.prefix + original + source.filters.suffix)
             identity = yaml.safe_dump({k: v for k, v in value.items() if k != "name"}, sort_keys=True) if target == "mihomo" else value
