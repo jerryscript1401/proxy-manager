@@ -204,6 +204,33 @@ class Integration(unittest.TestCase):
         self.assertEqual(row["spec"]["text"], NODES)
         self.assertEqual(row["node_count"], 4)
 
+    def test_cached_subscription_reparses_after_upgrade(self):
+        if not os.getenv("DATABASE_URL"):
+            self.skipTest("requires PostgreSQL")
+        client = Client()
+        client.wait()
+        client.login()
+        store = Store(os.environ["DATABASE_URL"])
+        uri = """trojan://fixture@proxy.example.org:443#Old
+anytls://test%2Cpw@proxy.example.org:443#Restored
+vless://00000000-0000-4000-a000-000000000001@proxy.example.org:443?type=grpc#Unsupported"""
+        source_id = store.save("source", Source(name="Upgrade fixture", text=uri),
+                               loader=lambda _spec: parse_nodes(uri.splitlines()[0]))
+        remote_id = store.save("source", Source(name="Manual only", url="https://example.org/", refresh_minutes=0))
+        self.addCleanup(store.delete, source_id, 1)
+        self.addCleanup(store.delete, remote_id, 1)
+        with store.connection() as conn:
+            conn.execute("UPDATE documents SET parser_version = 0 WHERE id = %s", (source_id,))
+        due = {row["id"] for row in store.due()}
+        self.assertIn(source_id, due)
+        self.assertNotIn(remote_id, due)
+        self.assertIsNone(store.refresh(source_id, lambda spec: parse_nodes(spec["text"]), scheduled=True))
+        self.assertNotIn(source_id, {row["id"] for row in store.due()})
+        preview = client.request(f"/api/documents/{source_id}/preview/surge")
+        self.assertIn("Restored = anytls", preview["text"])
+        self.assertEqual(preview["unsupported_protocols"], {"vless": 1})
+        self.assertEqual(preview["unsupported"], 1)
+
     def test_refresh_keeps_last_good_and_rejects_stale_write(self):
         if not os.getenv("DATABASE_URL"):
             self.skipTest("requires PostgreSQL")

@@ -499,8 +499,11 @@ function exportsPanel(doc) {
     await busy(event.currentTarget, async () => {
       const data = await api(path + "/preview/" + target);
       if (request !== requestNumber) return;
+      const skipped = Object.entries(data.unsupported_protocols || {})
+        .map(([protocol, count]) => `${protocol} (${count})`).join(" · ");
       body.replaceChildren(
         data.nodes === null ? "" : p(t("輸出 {count} 個節點 · 略過 {skipped} 個不支援的節點", {count: data.nodes, skipped: data.unsupported})),
+        skipped ? p(t("略過的協定：{protocols}", {protocols: skipped})) : "",
         element("pre", {}, data.text),
         div("toolbar", button(t("下載檔案"), () => {
           const url = URL.createObjectURL(new Blob([data.text], {type: "text/plain;charset=utf-8"}));

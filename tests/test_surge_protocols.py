@@ -1,3 +1,5 @@
+import base64
+import json
 import unittest
 from urllib.parse import quote
 
@@ -62,6 +64,39 @@ class SurgeProtocols(unittest.TestCase):
         body = "external, localhost, 1080"
         self.assertEqual(parse_nodes("[Proxy]\nThird party = " + body), [])
         self.assertIsNone(to_surge({"name": "Cached", "surge": body}))
+
+    def test_vmess_cipher_aliases_legacy_and_share_links(self):
+        data = {"v": "2", "ps": "Test", "id": ID, "add": "node.example.org", "port": 443,
+                "aid": "0", "scy": "none", "net": "ws", "path": "/test", "tls": "tls"}
+        uri = "vmess://" + base64.urlsafe_b64encode(json.dumps(data).encode()).decode().rstrip("=")
+        self.assertExports(uri, ["encrypt-method=aes-128-gcm", "vmess-aead=true", "ws=true", "tls=true"])
+        authority = base64.urlsafe_b64encode(f"chacha20-poly1305:{ID}@node.example.org:443".encode()).decode().rstrip("=")
+        self.assertExports("vmess://" + authority + "?obfs=websocket&tls=1",
+                           ["encrypt-method=chacha20-ietf-poly1305", "vmess-aead=true", "ws=true", "tls=true"])
+        self.assertExports(f"vmess://{ID}@node.example.org:443?aid=16&scy=zero", ["vmess-aead=false", "encrypt-method=aes-128-gcm"])
+
+    def test_anytls_and_vmess_yaml_scalar_compatibility(self):
+        source = f"""
+proxies:
+  - {{name: VMess, type: VMess, server: fixture.example.org, port: "443", uuid: "{ID}", alterId: "0", cipher: chacha20-ietf-poly1305, network: ws, ws-opts: {{path: /test, max-early-data: 0, early-data-header-name: Sec-WebSocket-Protocol}}}}
+  - {{name: AnyTLS numeric, type: AnyTLS, server: fixture.example.org, port: "443", password: 0042, ech-opts: {{enable: false}}}}
+  - {{name: AnyTLS punctuation, type: anytls, server: fixture.example.org, port: 443, password: ' leading, "quote" trailing ', alpn: "h2,http/1.1"}}
+"""
+        vmess, numeric, punctuation = parse_nodes(source)
+        self.assertIn("encrypt-method=chacha20-ietf-poly1305", to_surge(vmess))
+        self.assertIn("ws-path=/test", to_surge(vmess))
+        self.assertIn("password=0042", to_surge(numeric))
+        self.assertEqual(numeric["mihomo"]["password"], "0042")
+        export = to_surge(punctuation)
+        self.assertIn('alpn="h2,http/1.1"', export)
+        restored = parse_nodes("[Proxy]\nRestored = " + export)[0]
+        self.assertEqual(restored["mihomo"]["password"], ' leading, "quote" trailing ')
+
+    def test_anytls_sni_ip_and_escaped_uri_password(self):
+        self.assertExports("anytls://test%2Cone@[2001:db8::123]/?sni=2001:db8::123",
+                           ['password="test,one"', "sni=off"])
+        self.assertExports("anytls://test@example.org/?sni=192.0.2.20",
+                           ["sni=off", "server-cert-verify-name=192.0.2.20"])
 
     def test_unsupported_options_do_not_get_downgraded(self):
         yaml = """
