@@ -155,7 +155,8 @@ class Integration(unittest.TestCase):
         profile_id = client.request("/api/documents/profile", 201, "POST", profile)["id"]
         path = f"/api/documents/{profile_id}"
         surge = client.request(path + "/preview/surge")
-        self.assertEqual((surge["nodes"], surge["unsupported"]), (2, 1))
+        self.assertEqual((surge["nodes"], surge["unsupported"]), (3, 0))
+        self.assertIn("_Lab_ 香港 2 = vless, vless.example.org, 443, username=00000000-0000-0000-0000-000000000001", surge["text"])
         self.assertIn("Hong Kong = select, _Lab_ 香港 1", surge["text"])
         self.assertIn("URL-REGEX,^https://example.org,Hong Kong", surge["text"])
         self.assertIn("IP-CIDR,203.0.113.0/24,REJECT,no-resolve", surge["text"])
