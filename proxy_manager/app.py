@@ -242,7 +242,12 @@ def create_app(store=None, password=None, session_key=None, secure_cookie=None, 
     @app.get("/api/documents/{document_id}/preview/{target}", dependencies=protected)
     def preview(document_id: UUID, target: Target):
         body, counts = generate(*store.export(document_id=document_id), target)
-        return {"text": body, "nodes": counts[0] if counts else None, "unsupported": counts[1] if counts else None}
+        return {
+            "text": body,
+            "nodes": counts[0] if counts else None,
+            "unsupported": sum(counts[1].values()) if counts else None,
+            "unsupported_protocols": dict(counts[1]) if counts else {},
+        }
 
     @app.get("/s/{token}/{filename}")
     def public_export(token: UUID, filename: str):

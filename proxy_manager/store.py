@@ -6,6 +6,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from .models import Profile
+from .nodes import PARSER_VERSION
 
 
 class Store:
@@ -31,6 +32,7 @@ class Store:
                     problem text
                 )
             """)
+            conn.execute("ALTER TABLE documents ADD COLUMN IF NOT EXISTS parser_version integer NOT NULL DEFAULT 0")
 
     def ready(self):
         with self.connection() as conn:
@@ -90,7 +92,7 @@ class Store:
             reset = kind == "source" and input_signature(current["spec"]) != input_signature(payload) and nodes is None
             if reset:
                 conn.execute("""
-                    UPDATE documents SET nodes = NULL, checked_at = NULL, refreshed_at = NULL, problem = NULL
+                    UPDATE documents SET nodes = NULL, checked_at = NULL, refreshed_at = NULL, problem = NULL, parser_version = 0
                     WHERE id = %s
                 """, (document_id,))
             conn.execute("UPDATE documents SET spec = %s, revision = revision + 1 WHERE id = %s", (data, document_id))
@@ -101,9 +103,9 @@ class Store:
     @staticmethod
     def save_snapshot(conn, document_id, nodes):
         conn.execute("""
-            UPDATE documents SET nodes = %s, checked_at = now(), refreshed_at = now(), problem = NULL
+            UPDATE documents SET nodes = %s, checked_at = now(), refreshed_at = now(), problem = NULL, parser_version = %s
             WHERE id = %s
-        """, (Jsonb(nodes), document_id))
+        """, (Jsonb(nodes), PARSER_VERSION, document_id))
 
     def delete(self, document_id, revision):
         with self.connection() as conn:
@@ -144,16 +146,14 @@ class Store:
         with self.connection() as conn:
             return conn.execute("""
                 SELECT id FROM documents
-                WHERE kind = 'source' AND (
-                    (spec->>'url' = '' AND checked_at IS NULL)
-                    OR (
-                        spec->>'url' <> '' AND (spec->>'refresh_minutes')::int > 0
-                        AND (
-                            checked_at IS NULL OR checked_at + make_interval(mins => (spec->>'refresh_minutes')::int) <= now()
-                        )
+                WHERE kind = 'source'
+                    AND (spec->>'url' = '' OR (spec->>'refresh_minutes')::int > 0)
+                    AND (
+                        parser_version < %s OR checked_at IS NULL
+                        OR (spec->>'url' <> '' AND checked_at + make_interval(mins => (spec->>'refresh_minutes')::int) <= now())
                     )
-                ) ORDER BY checked_at NULLS FIRST LIMIT 12
-            """).fetchall()
+                ORDER BY checked_at NULLS FIRST LIMIT 12
+            """, (PARSER_VERSION,)).fetchall()
 
     def refresh(self, document_id, load, scheduled=False):
         with self.connection() as conn:
@@ -165,24 +165,31 @@ class Store:
             row = conn.execute("SELECT * FROM documents WHERE id = %s AND kind = 'source'", (document_id,)).fetchone()
             if not row:
                 return "订阅已删除"
-            if scheduled and row["checked_at"]:
+            if scheduled:
+                remote = bool(row["spec"]["url"])
                 minutes = row["spec"]["refresh_minutes"]
-                seconds = (datetime.now(timezone.utc) - row["checked_at"]).total_seconds()
-                if not row["spec"]["url"] or not minutes or seconds < minutes * 60:
+                if remote and not minutes:
                     return None
+                if row["checked_at"] and row["parser_version"] >= PARSER_VERSION:
+                    seconds = (datetime.now(timezone.utc) - row["checked_at"]).total_seconds()
+                    if not remote or seconds < minutes * 60:
+                        return None
             try:
                 nodes = load(row["spec"])
             except ValueError as exc:
                 problem = str(exc)
-                statement = "UPDATE documents SET checked_at = now(), problem = %s WHERE id = %s AND revision = %s"
-                result = conn.execute(statement, (problem, document_id, row["revision"]))
+                statement = """
+                    UPDATE documents SET checked_at = now(), problem = %s, parser_version = %s
+                    WHERE id = %s AND revision = %s
+                """
+                result = conn.execute(statement, (problem, PARSER_VERSION, document_id, row["revision"]))
             else:
                 problem = None
                 statement = """
-                    UPDATE documents SET nodes = %s, checked_at = now(), refreshed_at = now(), problem = NULL
+                    UPDATE documents SET nodes = %s, checked_at = now(), refreshed_at = now(), problem = NULL, parser_version = %s
                     WHERE id = %s AND revision = %s
                 """
-                result = conn.execute(statement, (Jsonb(nodes), document_id, row["revision"]))
+                result = conn.execute(statement, (Jsonb(nodes), PARSER_VERSION, document_id, row["revision"]))
             if result.rowcount != 1:
                 return "刷新期间订阅已修改，请重新刷新"
             return problem
