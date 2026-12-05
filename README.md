@@ -25,7 +25,7 @@ docker compose up -d --pull always --wait
 4. 「规则集」支持逐条编辑或按客户端批量粘贴。配置可以引用规则集，生成时会按原顺序将规则展开。规则集也能独立分享，分别导出 Surge 规则文本和 Mihomo classical provider YAML。
 5. 在「预览与链接」检查输出、下载文件，或为同一份配置生成 Surge 和 Mihomo 两种 URL。持有 URL 即可读取输出。轮换或撤销会使已有链接失效。
 
-支持常见的 Mihomo/Clash YAML 节点列表、Surge 节点列表、常见 URI 及 Base64 URI 列表。Mihomo YAML 节点可直接进入 Mihomo 输出，Surge 节点可以直接进入 Surge 输出。跨格式转换覆盖常见的 Shadowsocks、VMess、Trojan、HTTP(S)、SOCKS5 和部分 Hysteria2 参数。VLESS、TUIC 等 URI 可导出到 Mihomo。预览会提示被略过的节点数量，适合在导入前核对。Surge 与 Mihomo 的专属匹配语法由对应客户端解释。
+支持常见的 Mihomo/Clash YAML 节点列表、Surge 节点列表、常见 URI 及 Base64 URI 列表。Mihomo YAML 节点可直接进入 Mihomo 输出，Surge 节点可以直接进入 Surge 输出。Surge 跨格式转换支持 Shadowsocks（含 simple-obfs）、VMess、Trojan、HTTP(S)、SOCKS5、Hysteria 2、VLESS、TUIC、AnyTLS、Snell 和密码认证的 SSH。部分传输选项需要较新的客户端，预览会提示无法转换的节点数量。Surge 与 Mihomo 的专属匹配语法由对应客户端解释。
 
 GitHub Actions 在 AMD64 与 ARM64 runner 上分别验证镜像及 PostgreSQL。独立开发分支推送 `:standalone`，`main` 推送 `:latest`，`v*` 标签生成对应版本镜像。
 
@@ -37,3 +37,43 @@ GitHub Actions 在 AMD64 与 ARM64 runner 上分别验证镜像及 PostgreSQL。
 - 配置编辑器的「原始配置」提供独立的 Surge INI 与 Clash / Mihomo YAML 编辑区，可以填写客户端支持的 Tailscale、DNS、模块、iOS 等设置。Surge 同名节合并，`[General]` 的同名选项以原始配置为准。Mihomo 的映射按键合并，`proxies`、`proxy-groups` 和 `rules` 列表追加。原始路由排在图形化规则之后，原始配置提供的 `FINAL` 或 `MATCH` 放在末尾并覆盖图形化兜底策略。保存后可预览完整文件。
 
 合并后的主线镜像使用 `:latest` 标签。为现有本地测试环境更新版本，在 Compose 所在目录执行 `docker compose up -d --pull always --wait`。
+
+## Surge Mac 与本机 Mihomo
+
+新版 Surge 可以直接使用 VLESS（包括常见的 REALITY / Vision、WebSocket、HTTPUpgrade、gRPC 和 XHTTP 配置），VLESS 需要 Surge Mac 6.12 或 iOS 6.0 及以上。TUIC v4/v5、AnyTLS 和 Hysteria 2 也有原生策略。Hysteria 1 等没有 Surge 原生映射的节点仍可保留在 Mihomo 中。URI 解析新增的字段可通过手动刷新原订阅补进已有缓存。
+
+在 Surge Mac 上，可以用 `external` 把特定流量交给同一台 Mac 上的 Mihomo。先在 Mac 安装 Mihomo，并准备用于桥接的本地 YAML 文件。使用独立配置目录，避免与同时运行的其他 Mihomo 客户端抢占端口或状态文件。
+
+例如将以下内容保存为 `/Users/you/.config/mihomo-surge/config.yaml`，把 URL 换成 Proxy Manager **上游订阅**的 Mihomo 分享链接。
+
+```yaml
+socks-port: 10808
+allow-lan: false
+mode: rule
+proxy-providers:
+  BridgeNodes:
+    type: http
+    url: "https://pm.example.org/s/your-token/mihomo.yaml"
+    path: ./bridge-nodes.yaml
+    interval: 3600
+proxy-groups:
+  - name: Bridge
+    type: select
+    use: [BridgeNodes]
+rules:
+  - "MATCH,Bridge"
+```
+
+在 Surge 的原始配置中贴入下面这段，并替换为二进制和配置文件的绝对路径。可以用 `command -v mihomo` 查询实际程序路径。
+
+```ini
+[Proxy]
+Mihomo = external, exec="/opt/homebrew/bin/mihomo", args="-d", args="/Users/you/.config/mihomo-surge", args="-f", args="/Users/you/.config/mihomo-surge/config.yaml", local-port=10808, udp-relay=true
+
+[Rule]
+DOMAIN-SUFFIX,example.com,Mihomo
+```
+
+规则命中 `Mihomo` 时，Surge 启动该进程，将流量转发到 `127.0.0.1:10808` 的 SOCKS5 入口。若 Mihomo 已由你手动启动，可用 `Mihomo = socks5, 127.0.0.1, 10808, udp-relay=true` 替代启动策略。每个 `external` 策略对应一个本地端口。若希望 Surge 仍能分别选择每个桥接节点，可以让一个常驻 Mihomo 进程为每个节点配置独立的 SOCKS listener，然后在 Surge 中添加多个 SOCKS5 策略。
+
+`external` 仅限 Surge Mac，Surge iOS 会将它视为 `REJECT`。请把这段添加到单独给 Mac 使用的配置。Proxy Manager 的 Docker 容器负责生成配置和提供订阅，Mihomo 进程由 Mac 本机运行。
