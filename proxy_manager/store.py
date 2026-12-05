@@ -44,7 +44,25 @@ class Store:
                 FROM documents ORDER BY lower(spec->>'name'), id
             """).fetchall()
 
-    def save(self, kind, spec, document_id=None, revision=None):
+    def save(self, kind, spec, document_id=None, revision=None, loader=None):
+        # Network I/O happens before the write transaction, so failed fetches never create drafts.
+        payload = spec.model_dump(mode="json")
+
+        def input_signature(data):
+            return data["url"], data["text"], data["user_agent"] or "proxy-manager/1.0"
+
+        nodes = None
+        if loader:
+            current = None
+            if document_id is not None:
+                with self.connection() as conn:
+                    current = conn.execute(
+                        "SELECT spec, revision FROM documents WHERE id = %s AND kind = %s", (document_id, kind)
+                    ).fetchone()
+                if not current or current["revision"] != revision:
+                    raise ValueError("此项已经修改或删除，请重新载入")
+            if not current or input_signature(current["spec"]) != input_signature(payload):
+                nodes = loader(payload)
         with self.connection() as conn:
             conn.execute("SELECT pg_advisory_xact_lock(318220322)")
             if kind == "profile":
@@ -57,24 +75,35 @@ class Store:
                     r["id"] for r in dependencies if r["kind"] == "ruleset"
                 }:
                     raise ValueError("引用的订阅或规则集已不存在")
-            data = Jsonb(spec.model_dump(mode="json"))
+            data = Jsonb(payload)
             if document_id is None:
                 document_id = uuid4()
                 conn.execute("INSERT INTO documents (id, kind, spec) VALUES (%s, %s, %s)", (document_id, kind, data))
+                if nodes is not None:
+                    self.save_snapshot(conn, document_id, nodes)
                 return document_id
             current = conn.execute(
                 "SELECT spec, revision FROM documents WHERE id = %s AND kind = %s FOR UPDATE", (document_id, kind)
             ).fetchone()
             if not current or current["revision"] != revision:
                 raise ValueError("此项已经修改或删除，请重新载入")
-            reset = kind == "source" and any(current["spec"][key] != getattr(spec, key) for key in ("url", "text", "user_agent"))
+            reset = kind == "source" and input_signature(current["spec"]) != input_signature(payload) and nodes is None
             if reset:
                 conn.execute("""
                     UPDATE documents SET nodes = NULL, checked_at = NULL, refreshed_at = NULL, problem = NULL
                     WHERE id = %s
                 """, (document_id,))
             conn.execute("UPDATE documents SET spec = %s, revision = revision + 1 WHERE id = %s", (data, document_id))
+            if nodes is not None:
+                self.save_snapshot(conn, document_id, nodes)
             return document_id
+
+    @staticmethod
+    def save_snapshot(conn, document_id, nodes):
+        conn.execute("""
+            UPDATE documents SET nodes = %s, checked_at = now(), refreshed_at = now(), problem = NULL
+            WHERE id = %s
+        """, (Jsonb(nodes), document_id))
 
     def delete(self, document_id, revision):
         with self.connection() as conn:

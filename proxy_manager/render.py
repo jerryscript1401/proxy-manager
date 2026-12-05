@@ -1,9 +1,11 @@
 from fnmatch import fnmatchcase
+from hashlib import sha256
 
 import yaml
 
 from .models import BUILTINS, Profile, Source
 from .nodes import to_surge
+from .raw import merge_mihomo, merge_surge
 
 TEST_URL = "https://www.gstatic.com/generate_204"
 MAX_NODES = 10000
@@ -95,7 +97,8 @@ def profile_file(profile: Profile, nodes, rulesets, target):
             )
         ]
         # The exported profile remains importable when a group has no matching proxies.
-        if not members or (group.direct and group.mode == "select"):
+        external = group.surge_policy_path if target == "surge" else group.mihomo_provider
+        if (not members and not external) or (group.direct and group.mode == "select"):
             members.append("DIRECT")
         groups.append((group, members))
     rules = []
@@ -103,23 +106,42 @@ def profile_file(profile: Profile, nodes, rulesets, target):
         entries = rulesets[route.ruleset].rules if route.ruleset else [route.rule]
         rules.extend(rule_line(rule, route.policy, route.no_resolve) for rule in entries if scope_matches(rule, target))
     if target == "mihomo":
+        providers = {}
+        group_rows = []
+        for group, members in groups:
+            row = {"name": group.name, "type": group.mode}
+            if members:
+                row["proxies"] = members
+            if group.mode != "select":
+                row.update(url=TEST_URL, interval=group.interval)
+            if group.mihomo_provider:
+                stamp = sha256(f"{group.provider_interval}\0{group.mihomo_provider}".encode()).hexdigest()[:20]
+                name = f"proxy-manager-{stamp}"
+                providers[name] = {
+                    "type": "http", "url": group.mihomo_provider, "interval": group.provider_interval,
+                    "path": f"./proxy-providers/{name}.yaml",
+                }
+                row["use"] = [name]
+            group_rows.append(row)
         config = {
             "mixed-port": 7890, "allow-lan": False, "mode": "rule",
             "proxies": [{**item["value"], "name": item["name"]} for item in nodes],
-            "proxy-groups": [{
-                "name": group.name, "type": group.mode, "proxies": members,
-                **({"url": TEST_URL, "interval": group.interval} if group.mode != "select" else {})
-            } for group, members in groups],
-            "rules": rules + [f"MATCH,{profile.fallback}"],
+            "proxy-groups": group_rows,
+            "rules": rules,
         }
-        return dump_yaml(config)
+        if providers:
+            config["proxy-providers"] = providers
+        return dump_yaml(merge_mihomo(config, profile.raw_mihomo, profile.fallback))
     group_lines = []
     for group, members in groups:
-        line = f"{group.name} = {group.mode}, " + ", ".join(members)
+        entries = [group.mode, *members]
         if group.mode != "select":
-            line += f", interval={group.interval}"
-        group_lines.append(line)
-    return "\n".join([
+            entries.append(f"interval={group.interval}")
+        if group.surge_policy_path:
+            entries.extend([f"policy-path={group.surge_policy_path}", f"update-interval={group.provider_interval}"])
+        group_lines.append(f"{group.name} = " + ", ".join(entries))
+    body = "\n".join([
         "[General]", "loglevel = notify", f"proxy-test-url = {TEST_URL}", "", "[Proxy]", node_file(nodes, target).rstrip(),
-        "", "[Proxy Group]", *group_lines, "", "[Rule]", *rules, f"FINAL,{profile.fallback}", "",
+        "", "[Proxy Group]", *group_lines, "", "[Rule]", *rules,
     ])
+    return merge_surge(body, profile.raw_surge, profile.fallback)

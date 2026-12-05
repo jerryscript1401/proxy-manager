@@ -191,11 +191,10 @@ def create_app(store=None, password=None, session_key=None, secure_cookie=None, 
             error = exc.errors(include_url=False, include_input=False)[0]
             location = ".".join(map(str, error["loc"]))
             raise HTTPException(422, " · ".join(filter(None, [location, error["msg"]]))) from None
-        document_id = await asyncio.to_thread(store.save, kind, spec, document_id, revision)
-        problem = None
-        if kind == "source":
-            problem = await asyncio.to_thread(store.refresh, document_id, loader)
-        return {"id": document_id, "problem": problem}
+        document_id = await asyncio.to_thread(
+            store.save, kind, spec, document_id, revision, loader if kind == "source" else None
+        )
+        return {"id": document_id, "problem": None}
 
     @app.post("/api/documents/{kind}", dependencies=protected, status_code=201)
     async def create_document(request: Request, kind: Kind):
@@ -236,7 +235,8 @@ def create_app(store=None, password=None, session_key=None, secure_cookie=None, 
         sources = [related[doc_id] for doc_id in dict.fromkeys(profile.sources)]
         rulesets = {key: RuleSet.model_validate(record["spec"]) for key, record in related.items()
                     if record["kind"] == "ruleset"}
-        nodes, unsupported = select_nodes(sources, target, [group.name for group in profile.groups], profile.sort)
+        reserved = [group.name for group in profile.groups] + profile.extra_policies(target)
+        nodes, unsupported = select_nodes(sources, target, reserved, profile.sort)
         return profile_file(profile, nodes, rulesets, target), (len(nodes), unsupported)
 
     @app.get("/api/documents/{document_id}/preview/{target}", dependencies=protected)

@@ -5,6 +5,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
 from .fetch import source_url
+from .raw import raw_policies
 
 Kind = Literal["source", "profile", "ruleset"]
 Target = Literal["surge", "mihomo"]
@@ -57,17 +58,32 @@ class Source(Model):
             source_url(self.url)
         if self.refresh_minutes and self.refresh_minutes < 5:
             raise ValueError("自动刷新间隔最短为 5 分钟，填 0 可关闭")
-        line_safe(self.user_agent).encode("ascii")
+        if not line_safe(self.user_agent).isascii():
+            raise ValueError("User-Agent 只能包含 ASCII 字符")
         return self
 
 
 class Group(Model):
     name: Name
-    mode: Literal["select", "url-test", "fallback"] = "select"
+    mode: Literal["select", "url-test", "fallback", "load-balance"] = "select"
     sources: list[UUID] = Field(default_factory=list, max_length=100)
     filters: NodeFilters = Field(default_factory=NodeFilters)
     direct: bool = True
     interval: int = Field(default=300, ge=30, le=86400)
+
+    mihomo_provider: str = Field(default="", max_length=4096)
+    surge_policy_path: str = Field(default="", max_length=4096)
+    provider_interval: int = Field(default=3600, ge=60, le=604800)
+
+    @field_validator("mihomo_provider", "surge_policy_path")
+    @classmethod
+    def external_url(cls, value):
+        value = value.strip()
+        if value:
+            source_url(value)
+            if any(char in value for char in ',"'):
+                raise ValueError("外部策略 URL 中的逗号和引号须使用百分号编码")
+        return value
 
     @field_validator("name")
     @classmethod
@@ -124,12 +140,29 @@ class Profile(Model):
     routes: list[Route] = Field(default_factory=list, max_length=1000)
     fallback: Name = "DIRECT"
     sort: bool = False
+    raw_surge: str = Field(default="", max_length=128 * 1024)
+    raw_mihomo: str = Field(default="", max_length=128 * 1024)
+
+    @field_validator("raw_surge", "raw_mihomo")
+    @classmethod
+    def validate_raw_data(cls, value):
+        if "\0" in value:
+            raise ValueError("原始配置含有空字符")
+        return value
+
+    def extra_policies(self, target):
+        return raw_policies(self.raw_surge if target == "surge" else self.raw_mihomo, target)
 
     @model_validator(mode="after")
     def check_profile(self):
         names = {group.name.casefold() for group in self.groups}
         if len(names) != len(self.groups):
             raise ValueError("策略组名称不能重复")
+        reserved = names | {policy.casefold() for policy in BUILTINS}
+        for target in ("surge", "mihomo"):
+            policies = [name.casefold() for name in self.extra_policies(target)]
+            if len(set(policies)) != len(policies) or set(policies) & reserved:
+                raise ValueError("原始配置的策略名称重复，或与图形化策略组及内建策略重名")
         policies = {"DIRECT", "REJECT"} | {group.name for group in self.groups}
         if self.fallback not in policies or any(route.policy not in policies for route in self.routes):
             raise ValueError("规则使用了不存在的策略组")

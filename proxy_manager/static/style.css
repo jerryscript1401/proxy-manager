@@ -82,3 +82,16 @@ pre { margin: 0; background: #edf3ee; border-radius: .5rem; padding: .8rem; max-
   #logout { grid-column: 2; grid-row: 1; }
   .heading { margin-bottom: 1rem; }
 }
+
+.account { display: grid; gap: .6rem; margin-top: auto; }
+.account select { color: #172d28; }
+@media (max-width: 720px) {
+  .account { grid-column: 2; grid-row: 1; display: flex; align-items: center; }
+  .account select { width: auto; }
+}
+@media (max-width: 450px) {
+  .account { gap: .3rem; }
+  .account select { max-width: 7rem; padding: .35rem; }
+  .brand { font-size: .92rem; }
+  #logout { padding: .38rem .45rem; }
+}

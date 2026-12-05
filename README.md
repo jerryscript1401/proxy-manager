@@ -28,3 +28,12 @@ docker compose up -d --pull always --wait
 支持常见的 Mihomo/Clash YAML 节点列表、Surge 节点列表、常见 URI 及 Base64 URI 列表。Mihomo YAML 节点可直接进入 Mihomo 输出，Surge 节点可以直接进入 Surge 输出。跨格式转换覆盖常见的 Shadowsocks、VMess、Trojan、HTTP(S)、SOCKS5 和部分 Hysteria2 参数。VLESS、TUIC 等 URI 可导出到 Mihomo。预览会提示被略过的节点数量，适合在导入前核对。Surge 与 Mihomo 的专属匹配语法由对应客户端解释。
 
 GitHub Actions 在 AMD64 与 ARM64 runner 上分别验证镜像及 PostgreSQL。独立开发分支推送 `:standalone`，`main` 推送 `:latest`，`v*` 标签生成对应版本镜像。
+
+## 客户端专属配置
+
+- 界面语言可在登录页或侧栏切换为简体中文、繁体中文或 English。浏览器会记住选择。
+- 上游订阅的 User-Agent 可以使用默认值、Clash、Clash Verge Rev、FlClash 或自定义值。首次拉取失败会留在编辑页，数据库不会创建订阅。替换已有订阅的地址或内容失败时，当前数据保持可用。早期版本已存入的无效订阅可以在列表打开并删除。
+- 在策略组的「外部策略」填写 GitHub Raw 地址。Clash / Mihomo 使用带 `proxies` 的 YAML 和 `proxy-providers`，Surge 使用策略列表或含 `[Proxy]` 的配置和 `policy-path`。客户端自行下载，界面的本地节点名称筛选用于上游订阅中的节点。
+- 配置编辑器的「原始配置」提供独立的 Surge INI 与 Clash / Mihomo YAML 编辑区，可以填写客户端支持的 Tailscale、DNS、模块、iOS 等设置。Surge 同名节合并，`[General]` 的同名选项以原始配置为准。Mihomo 的映射按键合并，`proxies`、`proxy-groups` 和 `rules` 列表追加。原始路由排在图形化规则之后，原始配置提供的 `FINAL` 或 `MATCH` 放在末尾并覆盖图形化兜底策略。保存后可预览完整文件。
+
+合并后的主线镜像使用 `:latest` 标签。为现有本地测试环境更新版本，在 Compose 所在目录执行 `docker compose up -d --pull always --wait`。

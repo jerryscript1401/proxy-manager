@@ -2,7 +2,7 @@ name: proxy-manager-standalone
 
 services:
   app:
-    image: ghcr.io/jerryscript1401/proxy-manager:standalone
+    image: "${PROXY_MANAGER_IMAGE:-ghcr.io/jerryscript1401/proxy-manager:latest}"
     ports:
       - "${LISTEN_ADDRESS:-127.0.0.1}:${TEST_PORT:-8080}:8080"
     environment:

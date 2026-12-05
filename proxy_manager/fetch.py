@@ -21,7 +21,8 @@ def source_url(value):
     return url
 
 
-def connect_public(host, port, timeout, _source_address=None):
+def connect_public(address, timeout, _source_address=None):
+    host, port = address
     entries = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     if not entries:
         raise ValueError("订阅域名没有可用地址")

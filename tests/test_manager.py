@@ -1,14 +1,16 @@
 import base64
+import io
 import os
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import UUID
 
 import yaml
 
-from proxy_manager.fetch import connect_public
-from proxy_manager.models import Source
+from proxy_manager.fetch import connect_public, download
+from proxy_manager.models import Profile, Source
 from proxy_manager.nodes import parse_nodes, to_surge
+from proxy_manager.render import profile_file
 from proxy_manager.store import Store
 from support import Client
 
@@ -38,7 +40,79 @@ class Nodes(unittest.TestCase):
     def test_local_dns_response_is_rejected(self):
         with patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("127.0.0.1", 443))]):
             with self.assertRaisesRegex(ValueError, "公网"):
-                connect_public("upstream.example.org", 443, 1)
+                connect_public(("upstream.example.org", 443), 1)
+
+
+    def test_http_transport_uses_pinned_resolution_and_preserves_user_agent(self):
+        payload = b"trojan://fixture@proxy.example.org:443#Test"
+        wire = b"HTTP/1.1 200 OK\r\nContent-Length: " + str(len(payload)).encode() + b"\r\n\r\n" + payload
+        stream = Mock()
+        stream.makefile.return_value = io.BytesIO(wire)
+        address = ("93.184.215.14", 80)
+        with patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", address)]) as lookup, patch("socket.socket", return_value=stream):
+            self.assertEqual(download("http://upstream.example.org/list?format=clash", "clash-verge/v2.5.2"), payload.decode())
+        lookup.assert_called_once_with("upstream.example.org", 80, type=1)
+        stream.connect.assert_called_once_with(address)
+        request = stream.sendall.call_args.args[0]
+        self.assertIn(b"GET /list?format=clash HTTP/1.1", request)
+        self.assertIn(b"User-Agent: clash-verge/v2.5.2", request)
+
+
+class Profiles(unittest.TestCase):
+    def test_native_external_providers_and_raw_sections(self):
+        profile = Profile.model_validate({
+            "name": "Providers",
+            "groups": [{
+                "name": "Remote",
+                "mode": "load-balance",
+                "mihomo_provider": "https://example.org/remote.yaml",
+                "surge_policy_path": "https://example.org/remote.list",
+                "provider_interval": 7200,
+            }],
+            "raw_surge": """[General]
+loglevel = warning
+[Host]
+mesh.example.org = 100.64.0.1
+[Rule]
+DOMAIN,mesh.example.org,Remote
+FINAL,REJECT
+""",
+            "raw_mihomo": """dns:
+  enable: true
+proxy-providers:
+  extra:
+    type: inline
+    payload: []
+rules:
+  - DOMAIN,mesh.example.org,Remote
+  - MATCH,REJECT
+""",
+        })
+        surge = profile_file(profile, [], {}, "surge")
+        self.assertIn("Remote = load-balance, interval=300, policy-path=https://example.org/remote.list, update-interval=7200", surge)
+        self.assertEqual(surge.count("[General]"), 1)
+        self.assertIn("loglevel = warning", surge)
+        self.assertNotIn("loglevel = notify", surge)
+        self.assertIn("[Host]\nmesh.example.org = 100.64.0.1", surge)
+        self.assertIn("DOMAIN,mesh.example.org,Remote\nFINAL,REJECT", surge)
+        self.assertNotIn("remote.yaml", surge)
+        clash = yaml.safe_load(profile_file(profile, [], {}, "mihomo"))
+        (provider,) = clash["proxy-groups"][0]["use"]
+        self.assertEqual(clash["proxy-providers"][provider]["url"], "https://example.org/remote.yaml")
+        self.assertEqual(clash["proxy-providers"][provider]["interval"], 7200)
+        self.assertIn("extra", clash["proxy-providers"])
+        self.assertTrue(clash["dns"]["enable"])
+        self.assertEqual(clash["rules"], ["DOMAIN,mesh.example.org,Remote", "MATCH,REJECT"])
+        self.assertNotIn("remote.list", str(clash))
+
+    def test_raw_config_rejects_invalid_structure_and_conflicting_names(self):
+        with self.assertRaisesRegex(ValueError, "有效的 YAML"):
+            Profile(name="Test", raw_mihomo="dns: [")
+        with self.assertRaisesRegex(ValueError, "节标题"):
+            Profile(name="Test", raw_surge="loglevel = warning")
+        with self.assertRaisesRegex(ValueError, "策略名称重复"):
+            Profile.model_validate({"name": "Test", "groups": [{"name": "Remote"}],
+                                    "raw_surge": "[Proxy]\nremote = https, example.org, 443"})
 
 
 class Integration(unittest.TestCase):
@@ -109,6 +183,25 @@ class Integration(unittest.TestCase):
         client.request(f"/api/documents/{source_id}?revision=1", 422, "DELETE")
         client.request(f"/api/documents/profile/{profile_id}?revision=1", method="PUT", data=profile)
         client.request(f"/api/documents/profile/{profile_id}?revision=1", 422, "PUT", profile)
+
+    def test_invalid_source_never_saves_or_replaces(self):
+        client = Client()
+        client.wait()
+        client.login()
+        endpoint = "/api/documents/source"
+        bad_name = "Invalid source should not persist"
+        for _ in range(3):
+            client.request(endpoint, 422, "POST", {"name": bad_name, "text": "not a subscription"})
+        client.request(endpoint, 422, "POST", {"name": bad_name, "url": "http://127.0.0.1/unavailable"})
+        rows = client.request("/api/documents")
+        self.assertNotIn(bad_name, {row["spec"]["name"] for row in rows})
+        valid = {"name": "Valid source stays saved", "text": NODES}
+        doc_id = client.request(endpoint, 201, "POST", valid)["id"]
+        client.request(endpoint + f"/{doc_id}?revision=1", 422, "PUT", {**valid, "text": "invalid replacement"})
+        row = next(row for row in client.request("/api/documents") if row["id"] == doc_id)
+        self.assertEqual(row["revision"], 1)
+        self.assertEqual(row["spec"]["text"], NODES)
+        self.assertEqual(row["node_count"], 4)
 
     def test_refresh_keeps_last_good_and_rejects_stale_write(self):
         if not os.getenv("DATABASE_URL"):
