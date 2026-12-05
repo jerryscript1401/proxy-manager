@@ -1,0 +1,147 @@
+from fnmatch import fnmatchcase
+from hashlib import sha256
+
+import yaml
+
+from .models import BUILTINS, Profile, Source
+from .nodes import to_surge
+from .raw import merge_mihomo, merge_surge
+
+TEST_URL = "https://www.gstatic.com/generate_204"
+MAX_NODES = 10000
+
+
+def matches(name, filters):
+    def has(patterns):
+        return any(fnmatchcase(name.casefold(), pattern.strip().casefold()) for pattern in patterns if pattern.strip())
+
+    return (not any(pattern.strip() for pattern in filters.include) or has(filters.include)) and not has(filters.exclude)
+
+
+def safe_name(name):
+    return "".join("_" if char in ",=[]:#|" or ord(char) < 32 else char for char in name).strip() or "Node"
+
+
+def select_nodes(source_rows, target, reserved=(), sort=False):
+    nodes = {}
+    occupied = {name.casefold() for name in BUILTINS | set(reserved)}
+    unsupported = 0
+    for row in source_rows:
+        source = Source.model_validate(row["spec"])
+        for node in row["nodes"] or []:
+            original = node["name"]
+            if not matches(original, source.filters):
+                continue
+            value = to_surge(node) if target == "surge" else node.get("mihomo")
+            if not value:
+                unsupported += 1
+                continue
+            name = safe_name(source.filters.prefix + original + source.filters.suffix)
+            identity = yaml.safe_dump({k: v for k, v in value.items() if k != "name"}, sort_keys=True) if target == "mihomo" else value
+            if identity in nodes:
+                nodes[identity]["origins"].append((row["id"], original))
+                continue
+            candidate = name
+            i = 2
+            while candidate.casefold() in occupied:
+                candidate = f"{name} ({i})"
+                i += 1
+            occupied.add(candidate.casefold())
+            nodes[identity] = {"name": candidate, "value": value, "origins": [(row["id"], original)]}
+            if len(nodes) > MAX_NODES:
+                raise ValueError("选中的订阅节点过多")
+    result = list(nodes.values())
+    if sort:
+        result.sort(key=lambda item: item["name"].casefold())
+    return result, unsupported
+
+
+def scope_matches(rule, target):
+    return rule.scope in ("common", target)
+
+
+def rule_line(rule, policy=None, no_resolve=False):
+    operands = rule.match
+    suffix = ""
+    if operands.endswith(",no-resolve"):
+        operands = operands[:-len(",no-resolve")]
+        suffix = ",no-resolve"
+    if no_resolve and operands.partition(",")[0] in {"IP-CIDR", "IP-CIDR6", "GEOIP", "IP-ASN"}:
+        suffix = ",no-resolve"
+    return operands + (f",{policy}" if policy else "") + suffix
+
+
+def dump_yaml(data):
+    return yaml.safe_dump(data, sort_keys=False, allow_unicode=True, width=1000)
+
+
+def rules_file(ruleset, target):
+    rules = [rule_line(rule) for rule in ruleset.rules if scope_matches(rule, target)]
+    return "\n".join(rules) + "\n" if target == "surge" else dump_yaml({"payload": rules})
+
+
+def node_file(nodes, target):
+    if target == "mihomo":
+        return dump_yaml({"proxies": [{**item["value"], "name": item["name"]} for item in nodes]})
+    return "\n".join(f'{item["name"]} = {item["value"]}' for item in nodes) + "\n"
+
+
+def profile_file(profile: Profile, nodes, rulesets, target):
+    groups = []
+    for group in profile.groups:
+        eligible = set(group.sources or profile.sources)
+        members = [
+            item["name"] for item in nodes if any(
+                source_id in eligible and matches(original, group.filters)
+                for source_id, original in item["origins"]
+            )
+        ]
+        # The exported profile remains importable when a group has no matching proxies.
+        external = group.surge_policy_path if target == "surge" else group.mihomo_provider
+        if (not members and not external) or (group.direct and group.mode == "select"):
+            members.append("DIRECT")
+        groups.append((group, members))
+    rules = []
+    for route in profile.routes:
+        entries = rulesets[route.ruleset].rules if route.ruleset else [route.rule]
+        rules.extend(rule_line(rule, route.policy, route.no_resolve) for rule in entries if scope_matches(rule, target))
+    if target == "mihomo":
+        providers = {}
+        group_rows = []
+        for group, members in groups:
+            row = {"name": group.name, "type": group.mode}
+            if members:
+                row["proxies"] = members
+            if group.mode != "select":
+                row.update(url=TEST_URL, interval=group.interval)
+            if group.mihomo_provider:
+                stamp = sha256(f"{group.provider_interval}\0{group.mihomo_provider}".encode()).hexdigest()[:20]
+                name = f"proxy-manager-{stamp}"
+                providers[name] = {
+                    "type": "http", "url": group.mihomo_provider, "interval": group.provider_interval,
+                    "path": f"./proxy-providers/{name}.yaml",
+                }
+                row["use"] = [name]
+            group_rows.append(row)
+        config = {
+            "mixed-port": 7890, "allow-lan": False, "mode": "rule",
+            "proxies": [{**item["value"], "name": item["name"]} for item in nodes],
+            "proxy-groups": group_rows,
+            "rules": rules,
+        }
+        if providers:
+            config["proxy-providers"] = providers
+        return dump_yaml(merge_mihomo(config, profile.raw_mihomo, profile.fallback))
+    group_lines = []
+    for group, members in groups:
+        entries = [group.mode, *members]
+        if group.mode != "select":
+            entries.append(f"interval={group.interval}")
+        if group.surge_policy_path:
+            entries.extend([f"policy-path={group.surge_policy_path}", f"update-interval={group.provider_interval}"])
+        group_lines.append(f"{group.name} = " + ", ".join(entries))
+    body = "\n".join([
+        "[General]", "loglevel = notify", f"proxy-test-url = {TEST_URL}", "", "[Proxy]", node_file(nodes, target).rstrip(),
+        "", "[Proxy Group]", *group_lines, "", "[Rule]", *rules,
+    ])
+    return merge_surge(body, profile.raw_surge, profile.fallback)

@@ -1,0 +1,519 @@
+import {language, setLanguage, t, translateError} from "./i18n.js";
+
+const labels = {
+  source: {add: "新增訂閱", edit: "編輯訂閱", title: "上游訂閱", description: "加入訂閱網址或貼上節點，管理更新、篩選和命名。"},
+  profile: {add: "新增配置", edit: "編輯配置", title: "配置文件", description: "選擇上游訂閱，編排策略組與路由規則，同時生成 Surge 和 Mihomo 配置。"},
+  ruleset: {add: "新增規則集", edit: "編輯規則集", title: "規則集", description: "維護可重複使用的規則。規則集可加入配置，也能單獨提供訂閱連結。"},
+};
+const scopes = [["common", "通用"], ["surge", "Surge 專屬"], ["mihomo", "Mihomo 專屬"]];
+const commonTypes = ["DOMAIN", "DOMAIN-SUFFIX", "DOMAIN-KEYWORD", "IP-CIDR", "IP-CIDR6", "GEOIP", "PROCESS-NAME"];
+const blankFilters = () => ({include: [], exclude: [], prefix: "", suffix: ""});
+const blankRule = () => ({scope: "common", match: "DOMAIN,"});
+const targets = [["surge", "Surge"], ["mihomo", "Mihomo"]];
+const uaPresets = [
+  ["", "預設"],
+  ["Clash/1.18.0", "Clash"],
+  ["clash-verge/v2.5.2", "Clash Verge Rev"],
+  ["FlClash/v0.8.96", "FlClash"],
+  ["custom", "自訂"],
+];
+const main = document.querySelector("#main");
+const workspace = document.querySelector("#workspace");
+const loginPage = document.querySelector("#login");
+const loginForm = document.querySelector("#login-form");
+const notice = document.querySelector("#notice");
+let section = "source";
+let documents = [];
+let noticeTimer;
+let currentView = showList;
+
+function translatePage() {
+  document.documentElement.lang = language;
+  document.querySelector("#login-error").textContent = "";
+  for (const node of document.querySelectorAll("[data-i18n]")) node.textContent = t(node.dataset.i18n);
+  const nav = document.querySelector("nav");
+  nav.setAttribute("aria-label", t("工作區"));
+  for (const select of document.querySelectorAll(".language-select")) {
+    select.setAttribute("aria-label", t("介面語言"));
+    select.value = language;
+  }
+}
+
+for (const control of document.querySelectorAll(".language-select")) {
+  control.addEventListener("change", () => {
+    setLanguage(control.value);
+    translatePage();
+    report("");
+    if (!workspace.hidden) currentView();
+  });
+}
+translatePage();
+
+function element(tag, attributes = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(attributes)) {
+    if (key === "class") node.className = value;
+    else if (key in node && key !== "role") node[key] = value;
+    else node.setAttribute(key, value);
+  }
+  node.append(...children.flat().filter(child => child !== null && child !== undefined));
+  return node;
+}
+
+const div = (name, ...children) => element("div", {class: name}, ...children);
+const p = (text, name) => element("p", {class: name || ""}, text);
+let nextField = 0;
+function field(label, control, hint) {
+  const id = "field-" + ++nextField;
+  control.setAttribute("aria-labelledby", id);
+  if (hint) control.setAttribute("aria-describedby", id + "-hint");
+  return element("label", {}, element("span", {id}, label), control,
+    hint ? element("small", {id: id + "-hint"}, hint) : null);
+}
+const button = (text, action, style = "") => {
+  const node = element("button", {type: "button", class: style}, text);
+  node.addEventListener("click", action);
+  return node;
+};
+const input = (value, options = {}) => element("input", {value, ...options});
+const textBox = (value, options = {}) => element("textarea", {value, ...options});
+const strings = values => values.map(value => [value, value]);
+const splitLines = value => value.split("\n").map(line => line.trim()).filter(Boolean);
+
+function select(options, value) {
+  const node = element("select", {}, options.map(([key, text]) => element("option", {value: key}, text)));
+  node.value = value;
+  return node;
+}
+
+function checkbox(label, value) {
+  const control = input("", {type: "checkbox", checked: value});
+  return [element("label", {}, control, label), control];
+}
+
+function checklist(title, options, values) {
+  const entries = options.map(doc => [doc.id, ...checkbox(doc.spec.name, values.includes(doc.id))]);
+  if (!entries.length) return {node: p(t("沒有可選項目。")), values: () => []};
+  return {
+    node: element("fieldset", {}, element("legend", {}, title), div("checklist", entries.map(([, label]) => label))),
+    values: () => entries.filter(([, , control]) => control.checked).map(([id]) => id),
+  };
+}
+
+function report(message) {
+  notice.textContent = message;
+  notice.hidden = !message;
+  clearTimeout(noticeTimer);
+  if (message) noticeTimer = setTimeout(() => { notice.hidden = true; }, 6000);
+}
+
+async function api(path, method = "GET", payload) {
+  const response = await fetch("/api" + path, {
+    method, headers: { "X-Proxy-Manager": "1", ...(payload === undefined ? {} : {"Content-Type": "application/json"}) },
+    body: payload === undefined ? undefined : JSON.stringify(payload),
+  });
+  if (!response.ok) {
+    if (response.status === 401 && path !== "/login") showLogin();
+    const data = await response.json().catch(() => ({}));
+    const error = new Error(typeof data.detail === "string" ? translateError(data.detail) : t("操作失敗，請稍後再試。"));
+    error.status = response.status;
+    throw error;
+  }
+  return response.status === 204 ? null : response.json();
+}
+
+async function busy(control, action, onError = error => report(error.message)) {
+  control.disabled = true;
+  try {
+    await action();
+  } catch (error) {
+    onError(error);
+  } finally {
+    control.disabled = false;
+  }
+}
+
+function showLogin() {
+  workspace.hidden = true;
+  loginPage.hidden = false;
+  loginForm.elements.password.value = "";
+  main.replaceChildren();
+  documents = [];
+}
+
+async function load() {
+  documents = await api("/documents");
+  loginPage.hidden = true;
+  workspace.hidden = false;
+}
+
+loginForm.addEventListener("submit", event => {
+  event.preventDefault();
+  const errorLabel = document.querySelector("#login-error");
+  errorLabel.textContent = "";
+  void busy(loginForm.querySelector("button"), async () => {
+    await api("/login", "POST", Object.fromEntries(new FormData(loginForm)));
+    loginForm.elements.password.value = "";
+    await load();
+    showList();
+  }, error => { errorLabel.textContent = error.message; });
+});
+
+document.querySelector("#logout").addEventListener("click", event => {
+  void busy(event.currentTarget, async () => { await api("/logout", "POST"); showLogin(); });
+});
+
+for (const tab of document.querySelectorAll("nav button")) {
+  tab.addEventListener("click", () => { section = tab.dataset.kind; showList(); });
+}
+
+function showList() {
+  currentView = showList;
+  for (const tab of document.querySelectorAll("nav button")) {
+    if (tab.dataset.kind === section) tab.setAttribute("aria-current", "page");
+    else tab.removeAttribute("aria-current");
+  }
+  const {title, description, add} = labels[section];
+  const rows = documents.filter(doc => doc.kind === section);
+  const empty = {source: "加入第一個上游訂閱，便可在配置中使用它的節點。",
+    profile: "建立第一份配置並加入策略組和路由規則。", ruleset: "新增規則集，集中管理會重複使用的規則。"};
+  main.replaceChildren(
+    div("heading", div("", element("h1", {}, t(title)), p(t(description))), button(t(add), () => edit(), "primary")),
+    div("stack", rows.length ? rows.map(documentCard) : div("panel empty", p(t(empty[section])))),
+  );
+}
+
+function subtitle(doc) {
+  if (doc.kind === "ruleset") return t("{count} 條規則", {count: doc.spec.rules.length});
+  if (doc.kind === "profile") return t("{sources} 個上游 · {groups} 個策略組 · {routes} 條路由", {
+    sources: doc.spec.sources.length, groups: doc.spec.groups.length, routes: doc.spec.routes.length,
+  });
+  const updated = doc.refreshed_at ? t("更新於 {date}", {date: new Date(doc.refreshed_at).toLocaleString(language)}) : t("等待首次更新");
+  return t("{count} 個節點 · {updated}", {count: doc.node_count, updated});
+}
+
+function documentCard(doc) {
+  const actions = div("toolbar", button(t("編輯"), () => edit(doc)), button(t("預覽與連結"), () => exportsPanel(doc)));
+  if (doc.kind === "source") actions.append(button(t("刷新"), async event => {
+    await busy(event.currentTarget, async () => {
+      const {problem} = await api(`/documents/${doc.id}/refresh`, "POST");
+      await load();
+      showList();
+      report(problem ? translateError(problem) : t("訂閱已刷新"));
+    });
+  }));
+  return element("article", {class: "panel item"},
+    div("row", div("", element("h2", {}, doc.spec.name), p(subtitle(doc))), actions),
+    doc.problem ? p(translateError(doc.problem), "error") : null);
+}
+
+function filtersPart(spec, allowRename) {
+  const include = textBox(spec.include.join("\n"), {placeholder: t("*香港*")});
+  const exclude = textBox(spec.exclude.join("\n"), {placeholder: t("*到期*")});
+  const prefix = input(spec.prefix, {maxLength: 100});
+  const suffix = input(spec.suffix, {maxLength: 100});
+  const node = element("details", {}, element("summary", {}, allowRename ? t("節點篩選與命名") : t("按節點名稱篩選")),
+    div("stack", p(t("每行一個萬用字元樣式。* 匹配任意文字，? 匹配單一字元。留空會保留全部節點。")),
+      div("fields", field(t("保留名稱"), include), field(t("排除名稱"), exclude)),
+      allowRename ? div("fields", field(t("加上前綴"), prefix), field(t("加上後綴"), suffix)) : null));
+  node.open = Boolean(spec.include.length || spec.exclude.length || spec.prefix || spec.suffix);
+  return {node, value: () => ({include: splitLines(include.value), exclude: splitLines(exclude.value), prefix: prefix.value, suffix: suffix.value})};
+}
+
+function sourceEditor(spec = {name: "", url: "", text: "", refresh_minutes: 60, user_agent: "", filters: blankFilters()}) {
+  const mode = select([["url", t("訂閱網址")], ["text", t("貼上節點")]], spec.text ? "text" : "url");
+  const url = input(spec.url, {type: "url", maxLength: 4096, placeholder: "https://…"});
+  const text = textBox(spec.text, {class: "code", rows: 8, placeholder: t("Mihomo YAML、Surge 節點、URI 或 Base64")});
+  const interval = input(spec.refresh_minutes, {type: "number", min: 0, max: 10080, required: true});
+  const initialAgent = spec.user_agent === "proxy-manager/1.0" ? "" : spec.user_agent;
+  const preset = uaPresets.find(([value]) => value !== "custom" && value === initialAgent);
+  const agentMode = select(uaPresets.map(([value, label]) => [value, t(label)]), preset ? preset[0] : "custom");
+  const agent = input(preset ? "" : initialAgent, {maxLength: 300, required: true, placeholder: "ExampleClient/1.0"});
+  const custom = field(t("自訂 User-Agent"), agent);
+  const updateAgent = () => { custom.hidden = agent.disabled = agentMode.value !== "custom" || mode.value !== "url"; };
+  agentMode.addEventListener("change", updateAgent);
+  const remote = div("stack", field(t("訂閱網址"), url),
+    div("fields", field(t("刷新間隔（分鐘）"), interval, t("至少 5 分鐘，填 0 關閉自動刷新。")), field("User-Agent", agentMode)), custom);
+  const pasted = field(t("節點內容"), text);
+  const filters = filtersPart(spec.filters, true);
+  const update = () => {
+    remote.hidden = url.disabled = mode.value !== "url";
+    pasted.hidden = text.disabled = mode.value !== "text";
+    url.required = !url.disabled;
+    text.required = !text.disabled;
+    updateAgent();
+  };
+  mode.addEventListener("change", update);
+  update();
+  return {
+    node: div("panel", field(t("來源"), mode), remote, pasted, filters.node),
+    value: () => ({url: url.disabled ? "" : url.value.trim(), text: text.disabled ? "" : text.value,
+      refresh_minutes: Number(interval.value), user_agent: agentMode.value === "custom" ? agent.value : agentMode.value, filters: filters.value()}),
+  };
+}
+
+function rulePart(spec) {
+  const scope = select(scopes.map(([value, label]) => [value, t(label)]), spec.scope);
+  const split = spec.match.indexOf(",");
+  const type = select(strings(commonTypes), spec.match.slice(0, split));
+  if (!type.value) type.value = commonTypes[0];
+  const operand = input(spec.match.slice(split + 1), {placeholder: "example.com"});
+  const native = input(spec.scope === "common" ? "" : spec.match, {maxLength: 1000, placeholder: t("類型,匹配條件")});
+  const basic = div("fields", field(t("類型"), type), field(t("匹配條件"), operand));
+  const advanced = field(t("專屬規則"), native, t("填寫匹配部分，策略在配置中選擇。"));
+  const display = () => {
+    basic.hidden = scope.value !== "common";
+    advanced.hidden = !basic.hidden;
+  };
+  scope.addEventListener("change", display);
+  display();
+  return {
+    node: div("stack", field(t("適用客戶端"), scope), basic, advanced),
+    value: () => ({scope: scope.value, match: scope.value === "common" ? `${type.value},${operand.value.trim()}` : native.value.trim()}),
+  };
+}
+
+function repeat(list, factory, addedText, fallback, onChange = () => {}) {
+  const content = div("stack");
+  const rows = [];
+  function refresh() {
+    content.replaceChildren(...(rows.length ? rows.map(row => row.node) : [p(t("尚未新增。"))]));
+    rows.forEach((row, index) => {
+      row.up.disabled = index === 0;
+      row.down.disabled = index === rows.length - 1;
+    });
+    onChange();
+  }
+  function add(value) {
+    const part = factory(value);
+    const row = {part};
+    const move = delta => {
+      const index = rows.indexOf(row);
+      const other = index + delta;
+      if (other < 0 || other >= rows.length) return;
+      [rows[index], rows[other]] = [rows[other], rows[index]];
+      refresh();
+    };
+    row.up = button(t("上移"), () => move(-1));
+    row.down = button(t("下移"), () => move(1));
+    row.node = element("article", {class: "editor-row"}, part.node,
+      div("row", row.up, row.down, button(t("移除"), () => { rows.splice(rows.indexOf(row), 1); refresh(); }, "danger")));
+    rows.push(row);
+  }
+  for (const value of list) add(value);
+  refresh();
+  return {
+    node: div("stack", content, div("toolbar", button(addedText, () => { add(fallback()); refresh(); }))),
+    add: values => { values.forEach(add); refresh(); },
+    parts: () => rows.map(row => row.part),
+    values: () => rows.map(row => row.part.value()),
+  };
+}
+
+function rulesetEditor(spec = {rules: []}) {
+  const rules = repeat(spec.rules, rulePart, t("新增規則"), blankRule);
+  const scope = select(scopes.map(([value, label]) => [value, t(label)]), "common");
+  const pasted = textBox("", {class: "code", placeholder: "DOMAIN-SUFFIX,example.com\nIP-CIDR,203.0.113.0/24"});
+  const batch = element("details", {}, element("summary", {}, t("批次貼上")),
+    div("stack", field(t("適用客戶端"), scope), field(t("每行一條匹配規則"), pasted),
+      div("toolbar", button(t("加入列表"), () => {
+        const lines = splitLines(pasted.value).filter(line => !line.startsWith("#") && !line.startsWith("//"));
+        const bad = lines.find(line => {
+          const [type, operand, ...extra] = line.split(",");
+          return !operand?.trim() || (scope.value === "common" && (!commonTypes.includes(type) || extra.length > 0));
+        });
+        if (bad) { report(t("請檢查規則類型與匹配條件")); return; }
+        rules.add(lines.map(match => ({scope: scope.value, match})));
+        pasted.value = "";
+      }))));
+  return {
+    node: div("panel", element("h2", {}, t("規則")), rules.node, batch),
+    value: () => ({rules: rules.values()}),
+  };
+}
+
+function profileEditor(spec = {sources: [], groups: [], routes: [], fallback: "DIRECT", sort: false}) {
+  const sourceDocs = documents.filter(doc => doc.kind === "source");
+  const ruleDocs = documents.filter(doc => doc.kind === "ruleset");
+  const sources = checklist("上游訂閱", sourceDocs, spec.sources);
+  const [sortLabel, sort] = checkbox(t("按節點名稱排序"), spec.sort);
+  const fallback = select([], "");
+  const policyOptions = () => strings(["DIRECT", "REJECT", ...groups.values().map(group => group.name).filter(Boolean)]);
+  let routes;
+  function updatePolicies() {
+    const options = policyOptions();
+    for (const control of [fallback, ...(routes ? routes.parts().map(route => route.policy) : [])]) {
+      const old = control.value;
+      const choices = [...options];
+      if (old && !options.some(([key]) => key === old)) choices.push([old, old + t("（已移除）")]);
+      control.replaceChildren(...choices.map(([value, text]) => element("option", {value}, text)));
+      control.value = old || "DIRECT";
+    }
+  }
+  const groups = repeat(spec.groups, group => {
+    const name = input(group.name, {maxLength: 100, required: true});
+    const mode = select([["select", t("手動選擇")], ["url-test", t("自動測速")], ["fallback", t("故障轉移")], ["load-balance", t("負載平衡")]], group.mode);
+    const mihomoProvider = input(group.mihomo_provider || "", {type: "url", maxLength: 4096, placeholder: "https://raw.githubusercontent.com/…"});
+    const surgePath = input(group.surge_policy_path || "", {type: "url", maxLength: 4096, placeholder: "https://raw.githubusercontent.com/…"});
+    const providerInterval = input(group.provider_interval ?? 3600, {type: "number", min: 60, max: 604800, required: true});
+    const externals = element("details", {open: Boolean(mihomoProvider.value || surgePath.value)},
+      element("summary", {}, t("外部策略")),
+      div("stack", p(t("貼上 GitHub Raw 或其他 HTTP(S) 檔案網址。客戶端會直接下載策略。")),
+        field(t("Clash / Mihomo 代理集合"), mihomoProvider, t("填入含 proxies 的 YAML，輸出使用 proxy-providers。")),
+        field(t("Surge 外部策略"), surgePath, t("填入 Surge 策略列表或含 [Proxy] 的配置，輸出使用 policy-path。")),
+        field(t("外部策略更新間隔（秒）"), providerInterval)));
+    const interval = input(group.interval, {type: "number", min: 30, max: 86400, required: true});
+    const [directLabel, direct] = checkbox(t("加入 DIRECT"), group.direct);
+    const subset = checklist("限定上游（不選即使用全部已選訂閱）", sourceDocs, group.sources);
+    const filters = filtersPart(group.filters, false);
+    const healthCheck = field(t("測速間隔（秒）"), interval);
+    const display = () => { healthCheck.hidden = mode.value === "select"; directLabel.hidden = !healthCheck.hidden; };
+    display();
+    mode.addEventListener("change", display);
+    name.addEventListener("input", updatePolicies);
+    return {
+      node: div("stack", div("fields", field(t("策略組名稱"), name), field(t("選擇方式"), mode), healthCheck), directLabel, subset.node, filters.node, externals),
+      value: () => ({name: name.value.trim(), mode: mode.value, sources: subset.values(),
+        direct: direct.checked, interval: Number(interval.value), filters: filters.value(),
+        mihomo_provider: mihomoProvider.value.trim(), surge_policy_path: surgePath.value.trim(), provider_interval: Number(providerInterval.value)}),
+    };
+  }, t("新增策略組"), () => ({name: "", mode: "select", sources: [], direct: true, interval: 300, filters: blankFilters()}), () => {
+    if (routes) updatePolicies();
+  });
+  routes = repeat(spec.routes, route => {
+    const mode = select([["rule", t("單條規則")], ["ruleset", t("引用規則集")]], route.rule === null ? "ruleset" : "rule");
+    const rule = rulePart(route.rule || blankRule());
+    const ruleset = select([["", t("選擇規則集")], ...ruleDocs.map(doc => [doc.id, doc.spec.name])], route.ruleset || "");
+    const rawPolicy = policyOptions();
+    if (!rawPolicy.some(([key]) => key === route.policy)) rawPolicy.push([route.policy, route.policy + t("（已移除）")]);
+    const policy = select(rawPolicy, route.policy);
+    const [noResolveLabel, noResolve] = checkbox(t("IP 類規則不觸發 DNS 解析"), route.no_resolve);
+    const reference = field(t("規則集"), ruleset);
+    const display = () => {
+      rule.node.hidden = mode.value !== "rule";
+      reference.hidden = !rule.node.hidden;
+      ruleset.required = !reference.hidden;
+      ruleset.disabled = reference.hidden;
+    };
+    display();
+    mode.addEventListener("change", display);
+    return {
+      node: div("stack", div("fields", field(t("路由來源"), mode), field(t("套用策略"), policy)), rule.node, reference, noResolveLabel),
+      value: () => ({
+        rule: mode.value === "rule" ? rule.value() : null,
+        ruleset: mode.value === "ruleset" ? ruleset.value : null,
+        policy: policy.value, no_resolve: noResolve.checked,
+      }),
+      policy,
+    };
+  }, t("新增路由"), () => ({rule: blankRule(), ruleset: null, policy: "DIRECT", no_resolve: false}));
+  updatePolicies();
+  fallback.value = spec.fallback;
+  const rawSurge = textBox(spec.raw_surge || "", {class: "code", rows: 10, maxLength: 131072, spellcheck: false, placeholder: "[General]\nloglevel = warning\n\n[Host]\nexample.com = 127.0.0.1"});
+  const rawMihomo = textBox(spec.raw_mihomo || "", {class: "code", rows: 10, maxLength: 131072, spellcheck: false, placeholder: "dns:\n  enable: true\n  nameserver:\n    - https://dns.google/dns-query"});
+  const raw = element("details", {open: Boolean(rawSurge.value || rawMihomo.value)}, element("summary", {}, t("原始設定")),
+    div("stack", p(t("原始區塊只會合併到指定客戶端的配置。儲存後可先預覽完整輸出。")),
+      field(t("Surge 原始設定（INI）"), rawSurge, t("可加入 [General]、[Host]、[Proxy] 或其他 Surge 區塊。")),
+      field(t("Clash / Mihomo 原始設定（YAML）"), rawMihomo, t("貼上頂層 YAML 鍵值，例如 dns、tun 或 rule-providers。"))));
+  return {
+    node: div("stack", div("panel", element("h2", {}, t("節點來源")), sources.node, sortLabel),
+      div("panel", element("h2", {}, t("策略組")), groups.node),
+      div("panel", element("h2", {}, t("路由規則")), p(t("由上至下比對，命中後使用指定策略。")), routes.node, field(t("兜底策略"), fallback)), div("panel", raw)),
+    value: () => ({sources: sources.values(), groups: groups.values(), routes: routes.values(), fallback: fallback.value, sort: sort.checked, raw_surge: rawSurge.value, raw_mihomo: rawMihomo.value}),
+  };
+}
+
+function edit(doc, draft = doc?.spec) {
+  const kind = doc?.kind || section;
+  const name = input(draft?.name || "", {maxLength: 100, required: true});
+  const editor = {source: sourceEditor, profile: profileEditor, ruleset: rulesetEditor}[kind](draft);
+  const collect = () => ({name: name.value, ...editor.value()});
+  currentView = () => edit(doc, collect());
+  const submit = element("button", {class: "primary"}, t("儲存"));
+  const status = p("", "error");
+  status.setAttribute("role", "alert");
+  const commands = div("toolbar", submit, button(t("取消"), showList));
+  const revision = doc ? `?revision=${doc.revision}` : "";
+  if (doc) commands.append(button(t("刪除"), event => {
+    if (!confirm(t("刪除「{name}」？", {name: doc.spec.name}))) return;
+    void busy(event.currentTarget, async () => {
+      await api(`/documents/${doc.id}${revision}`, "DELETE");
+      await load();
+      showList();
+      report(t("已刪除"));
+    });
+  }, "danger"));
+  const form = element("form", {class: "stack"}, div("panel", field(t("名稱"), name)), editor.node, commands, status);
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    status.textContent = "";
+    void busy(submit, async () => {
+      const path = "/documents/" + kind + (doc ? `/${doc.id}${revision}` : "");
+      await api(path, doc ? "PUT" : "POST", collect());
+      await load();
+      showList();
+      report(t("已儲存"));
+    }, error => { status.textContent = error.message; });
+  });
+  main.replaceChildren(div("heading", element("h1", {}, t(labels[kind][doc ? "edit" : "add"]))), form);
+  name.focus();
+}
+
+function filename(kind, target) {
+  return target === "mihomo" ? "mihomo.yaml" : kind === "profile" ? "surge.conf" : "surge.list";
+}
+
+function exportsPanel(doc) {
+  currentView = () => exportsPanel(doc);
+  const path = "/documents/" + doc.id;
+  const sharing = div("panel", element("h2", {}, t("訂閱連結")), p(doc.share
+    ? t("持有連結的人即可讀取輸出。若換發連結，請更新客戶端中的網址。")
+    : t("啟用後會產生一個可用於客戶端的私密連結。")));
+  function shareAction(action) {
+    return async event => {
+      if (doc.share && !confirm(action === "disable" ? t("撤銷目前的連結？") : t("換發後，舊連結會立即失效。繼續？"))) return;
+      await busy(event.currentTarget, async () => {
+        await api(path + "/share/" + action, "PUT");
+        await load();
+        exportsPanel(documents.find(item => item.id === doc.id));
+      });
+    };
+  }
+  sharing.append(div("toolbar", button(doc.share ? t("換發連結") : t("產生連結"), shareAction("rotate"), "primary"),
+    doc.share ? button(t("撤銷連結"), shareAction("disable"), "danger") : null));
+  if (doc.share) {
+    for (const [target, label] of targets) {
+      const link = location.origin + `/s/${doc.share}/${filename(doc.kind, target)}`;
+      const address = input(link, {readOnly: true});
+      sharing.append(div("stack", field(label, address), div("toolbar", button(t("複製 {client}", {client: label}), async () => {
+        try { await navigator.clipboard.writeText(link); report(t("已複製連結")); }
+        catch { address.focus(); address.select(); report(t("已選取連結，可手動複製")); }
+      }))));
+    }
+  }
+  const preview = div("panel", element("h2", {}, t("輸出預覽")));
+  const body = div("stack", p(t("選擇客戶端以產生預覽。")));
+  let requestNumber = 0;
+  preview.append(div("toolbar", targets.map(([target, label]) => button(label, async event => {
+    const request = ++requestNumber;
+    await busy(event.currentTarget, async () => {
+      const data = await api(path + "/preview/" + target);
+      if (request !== requestNumber) return;
+      body.replaceChildren(
+        data.nodes === null ? "" : p(t("輸出 {count} 個節點 · 略過 {skipped} 個不支援的節點", {count: data.nodes, skipped: data.unsupported})),
+        element("pre", {}, data.text),
+        div("toolbar", button(t("下載檔案"), () => {
+          const url = URL.createObjectURL(new Blob([data.text], {type: "text/plain;charset=utf-8"}));
+          element("a", {href: url, download: filename(doc.kind, target)}).click();
+          setTimeout(() => URL.revokeObjectURL(url), 500);
+        })),
+      );
+    });
+  }))), body);
+  main.replaceChildren(div("heading", element("h1", {}, doc.spec.name), button(t("返回"), showList)), div("stack", sharing, preview));
+  main.focus();
+}
+
+load().then(showList).catch(error => {
+  if (error.status !== 401) document.querySelector("#login-error").textContent = error.message;
+});

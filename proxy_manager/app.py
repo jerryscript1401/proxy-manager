@@ -1,0 +1,256 @@
+import asyncio
+import hashlib
+import http.client
+import json
+import hmac
+import logging
+import os
+import time
+from contextlib import asynccontextmanager, suppress
+from pathlib import Path
+from threading import Lock
+from uuid import UUID
+
+import psycopg
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
+from fastapi.staticfiles import StaticFiles
+from itsdangerous import BadData, URLSafeTimedSerializer
+from pydantic import ValidationError
+
+from .fetch import download
+from .models import Kind, MODELS, Profile, RuleSet, Target
+from .nodes import parse_nodes
+from .render import MAX_NODES, node_file, profile_file, rules_file, select_nodes
+from .store import Store
+
+STATIC = Path(__file__).with_name("static")
+SESSION_SECONDS = 12 * 60 * 60
+MAX_REQUEST = 10 * 1024 * 1024
+COOKIE = "proxy_manager_session"
+EXTENSIONS = {
+    "source": {"surge": "surge.list", "mihomo": "mihomo.yaml"},
+    "profile": {"surge": "surge.conf", "mihomo": "mihomo.yaml"},
+    "ruleset": {"surge": "surge.list", "mihomo": "mihomo.yaml"},
+}
+LOG = logging.getLogger(__name__)
+
+
+def materialize(spec):
+    try:
+        content = download(spec["url"], spec["user_agent"] or "proxy-manager/1.0") if spec["url"] else spec["text"]
+    except (http.client.HTTPException, OSError, UnicodeError) as exc:
+        raise ValueError("无法下载订阅，请检查地址、编码和服务器连通性") from exc
+    nodes = parse_nodes(content)
+    if not nodes:
+        raise ValueError("订阅未包含可识别的代理节点")
+    if len(nodes) > MAX_NODES:
+        raise ValueError("订阅节点数量超过 10000")
+    # Round-trip through JSON to reject non-JSON YAML scalars before writing to PostgreSQL.
+    try:
+        serialized = json.dumps(nodes, allow_nan=False, ensure_ascii=False)
+        serialized.encode("utf-8")
+        if "\\u0000" in serialized:
+            raise ValueError
+    except (ValueError, TypeError, UnicodeError, RecursionError):
+        raise ValueError("节点包含不受支持的 YAML 值") from None
+    if "\0" in content:
+        raise ValueError("订阅含有空字符")
+    return nodes
+
+
+def create_app(store=None, password=None, session_key=None, secure_cookie=None, loader=materialize):
+    store = store or Store(os.environ["DATABASE_URL"])
+    password = password if password is not None else os.environ["ADMIN_PASSWORD"]
+    session_key = session_key if session_key is not None else os.environ["SESSION_KEY"]
+    secure_cookie = secure_cookie if secure_cookie is not None else os.getenv("COOKIE_SECURE", "true").lower() == "true"
+    if len(password) < 12 or len(session_key) < 32:
+        raise RuntimeError("ADMIN_PASSWORD must have at least 12 characters and SESSION_KEY at least 32")
+    password_digest = hashlib.sha256(password.encode()).digest()
+    signer = URLSafeTimedSerializer(session_key, salt="proxy-manager/admin")
+    session_value = hmac.new(session_key.encode(), password_digest, "sha256").hexdigest()
+    attempts = {}
+    attempt_lock = Lock()
+
+    async def refresh_loop():
+        while True:
+            try:
+                for row in await asyncio.to_thread(store.due):
+                    await asyncio.to_thread(store.refresh, row["id"], loader, True)
+            except psycopg.Error:
+                LOG.warning("Could not refresh due subscriptions")
+            await asyncio.sleep(30)
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        await asyncio.to_thread(store.initialize)
+        task = asyncio.create_task(refresh_loop())
+        try:
+            yield
+        finally:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+
+    app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app.mount("/assets", StaticFiles(directory=STATIC), name="assets")
+
+    @app.middleware("http")
+    async def security(request, call_next):
+        if request.method in {"POST", "PUT", "DELETE"}:
+            if request.headers.get("X-Proxy-Manager") != "1":
+                return JSONResponse({"detail": "请求缺少管理操作标记"}, status_code=403)
+            # Bound JSON before parsing it, including chunked requests.
+            body = bytearray()
+            async for chunk in request.stream():
+                body.extend(chunk)
+                if len(body) > MAX_REQUEST:
+                    return JSONResponse({"detail": "请求过大"}, status_code=413)
+            request._body = bytes(body)
+        response = await call_next(request)
+        response.headers.update({
+            "X-Content-Type-Options": "nosniff",
+            "Referrer-Policy": "no-referrer",
+            "Content-Security-Policy": "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+            "Cache-Control": "no-store",
+        })
+        return response
+
+    @app.exception_handler(ValueError)
+    async def invalid(_request, exc):
+        message = "数据格式无效" if isinstance(exc, ValidationError) else str(exc)
+        return JSONResponse({"detail": message}, status_code=422)
+
+    @app.exception_handler(psycopg.Error)
+    async def unavailable(_request, _exc):
+        return JSONResponse({"detail": "PostgreSQL 暂时不可用"}, status_code=503)
+
+    def admin(request: Request):
+        try:
+            value = signer.loads(request.cookies.get(COOKIE, ""), max_age=SESSION_SECONDS)
+        except BadData:
+            value = ""
+        if not isinstance(value, str) or not hmac.compare_digest(value, session_value):
+            raise HTTPException(401, "请先登录")
+
+    protected = [Depends(admin)]
+
+    @app.get("/")
+    def index():
+        return FileResponse(STATIC / "index.html")
+
+    @app.get("/health")
+    def health():
+        store.ready()
+        return {"status": "ok"}
+
+    @app.post("/api/login")
+    async def login(request: Request):
+        try:
+            payload = await request.json()
+        except ValueError:
+            raise HTTPException(400, "请提供登录信息") from None
+        supplied = payload.get("password") if isinstance(payload, dict) else None
+        user = payload.get("username") if isinstance(payload, dict) else None
+        correct = isinstance(supplied, str) and len(supplied) <= 2048 and hmac.compare_digest(
+            hashlib.sha256(supplied.encode()).digest(), password_digest
+        ) and user == "admin"
+        address = request.client.host if request.client else ""
+        now = time.monotonic()
+        with attempt_lock:
+            for key in [key for key, (_, expiry) in attempts.items() if expiry <= now]:
+                del attempts[key]
+            count, expiry = attempts.get(address, (0, now + 300))
+            if count >= 10:
+                raise HTTPException(429, "尝试次数过多，请稍后再试")
+            if not correct:
+                if len(attempts) >= 10000 and address not in attempts:
+                    raise HTTPException(429, "请稍后再试")
+                attempts[address] = count + 1, expiry
+                raise HTTPException(401, "用户名或密码错误")
+            attempts.pop(address, None)
+        response = Response(status_code=204)
+        response.set_cookie(COOKIE, signer.dumps(session_value), max_age=SESSION_SECONDS,
+                            httponly=True, secure=secure_cookie, samesite="strict")
+        return response
+
+    @app.post("/api/logout", dependencies=protected)
+    def logout():
+        response = Response(status_code=204)
+        response.delete_cookie(COOKIE, secure=secure_cookie, httponly=True, samesite="strict")
+        return response
+
+    @app.get("/api/documents", dependencies=protected)
+    def documents():
+        return store.list()
+
+    async def save(request, kind, document_id=None, revision=None):
+        try:
+            spec = MODELS[kind].model_validate_json(await request.body())
+        except ValidationError as exc:
+            error = exc.errors(include_url=False, include_input=False)[0]
+            location = ".".join(map(str, error["loc"]))
+            raise HTTPException(422, " · ".join(filter(None, [location, error["msg"]]))) from None
+        document_id = await asyncio.to_thread(
+            store.save, kind, spec, document_id, revision, loader if kind == "source" else None
+        )
+        return {"id": document_id, "problem": None}
+
+    @app.post("/api/documents/{kind}", dependencies=protected, status_code=201)
+    async def create_document(request: Request, kind: Kind):
+        return await save(request, kind)
+
+    @app.put("/api/documents/{kind}/{document_id}", dependencies=protected)
+    async def update_document(request: Request, kind: Kind, document_id: UUID, revision: int):
+        return await save(request, kind, document_id, revision)
+
+    @app.delete("/api/documents/{document_id}", dependencies=protected, status_code=204)
+    def delete_document(document_id: UUID, revision: int):
+        store.delete(document_id, revision)
+
+    @app.post("/api/documents/{document_id}/refresh", dependencies=protected)
+    def refresh_document(document_id: UUID):
+        return {"problem": store.refresh(document_id, loader)}
+
+    @app.put("/api/documents/{document_id}/share/{action}", dependencies=protected)
+    def set_share(document_id: UUID, action: str):
+        if action not in {"rotate", "disable"}:
+            raise HTTPException(404)
+        result = store.share(document_id, action == "rotate")
+        if result is None:
+            raise HTTPException(404, "项目不存在")
+        return result
+
+    def generate(row, related, target):
+        if not row:
+            raise HTTPException(404, "链接无效或已撤销")
+        if row["kind"] == "ruleset":
+            return rules_file(RuleSet.model_validate(row["spec"]), target), None
+        if row["kind"] == "source":
+            if row["refreshed_at"] is None:
+                raise HTTPException(503, "订阅尚未成功刷新")
+            nodes, unsupported = select_nodes([row], target)
+            return node_file(nodes, target), (len(nodes), unsupported)
+        profile = Profile.model_validate(row["spec"])
+        sources = [related[doc_id] for doc_id in dict.fromkeys(profile.sources)]
+        rulesets = {key: RuleSet.model_validate(record["spec"]) for key, record in related.items()
+                    if record["kind"] == "ruleset"}
+        reserved = [group.name for group in profile.groups] + profile.extra_policies(target)
+        nodes, unsupported = select_nodes(sources, target, reserved, profile.sort)
+        return profile_file(profile, nodes, rulesets, target), (len(nodes), unsupported)
+
+    @app.get("/api/documents/{document_id}/preview/{target}", dependencies=protected)
+    def preview(document_id: UUID, target: Target):
+        body, counts = generate(*store.export(document_id=document_id), target)
+        return {"text": body, "nodes": counts[0] if counts else None, "unsupported": counts[1] if counts else None}
+
+    @app.get("/s/{token}/{filename}")
+    def public_export(token: UUID, filename: str):
+        row, related = store.export(share=token)
+        if not row or filename not in EXTENSIONS[row["kind"]].values():
+            raise HTTPException(404, "链接无效或已撤销")
+        target = filename.split(".")[0]
+        body, _ = generate(row, related, target)
+        return PlainTextResponse(body, media_type="application/yaml" if target == "mihomo" else "text/plain")
+
+    return app
