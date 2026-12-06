@@ -48,6 +48,10 @@ PROXY_MANAGER_IMAGE=ghcr.io/jerryscript1401/proxy-manager:testing TEST_PORT=8081
 - 配置编辑器的「原始配置」提供独立的 Surge INI 与 Clash / Mihomo YAML 编辑区，可以填写客户端支持的 Tailscale、DNS、模块、iOS 等设置。Surge 同名节合并，`[General]` 的同名选项以原始配置为准。Mihomo 的映射按键合并，`proxies`、`proxy-groups` 和 `rules` 列表追加。原始路由排在图形化规则之后，原始配置提供的 `FINAL` 或 `MATCH` 放在末尾并覆盖图形化兜底策略。保存后可预览完整文件。
 
 
+## Surge 的 ECH 节点
+
+Surge 导出会保留启用的 ECH，将内联的 `ech-opts.config` 转换成 `ech-config`。上游只提供 `ech-opts.enable` 时，服务端会用系统 DNS 查询域名的 HTTPS 记录，优先使用 `query-server-name`，然后是节点的 SNI 或主机名。DNS 缺少 ECH 配置或查询失败时，预览会显示原因。更新 Surge 订阅可以获得轮换后的 DNS ECH 配置。客户端需要 Surge Mac 6.13 或 Surge iOS 6.1 及以上。
+
 ## Surge Mac 与本机 Mihomo
 
 新版 Surge 可以直接使用 VLESS（包括常见的 REALITY / Vision、WebSocket、HTTPUpgrade、gRPC 和 XHTTP 配置），VLESS 需要 Surge Mac 6.12 或 iOS 6.0 及以上。TUIC v4/v5、AnyTLS 和 Hysteria 2 也有原生策略。Hysteria 1 等没有 Surge 原生映射的节点仍可保留在 Mihomo 中。URI 解析新增的字段可通过手动刷新原订阅补进已有缓存。

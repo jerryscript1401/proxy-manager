@@ -8,6 +8,8 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 import yaml
 
+from .ech import ECHError, ECHLookup, inline_ech_config
+
 
 # Increment when existing source snapshots need to be parsed again.
 PARSER_VERSION = 1
@@ -537,12 +539,27 @@ def surge_auth(proxy, kind):
     return kind, {"username": proxy.get("username"), "password": password}
 
 
-def surge_tls(proxy, kind, reality):
+def surge_tls(proxy, kind, reality, lookup_ech):
     ech = proxy.get("ech-opts") or {}
     if proxy.get("certificate") or proxy.get("private-key"):
         raise UnsupportedSurgeOption("client_certificate")
+    ech_config = None
     if option_enabled(ech.get("enable")):
-        raise UnsupportedSurgeOption("ech")
+        if reality:
+            raise UnsupportedSurgeOption("ech_reality")
+        implicit_tls = kind in {"anytls", "trojan", "tuic", "hysteria2"}
+        explicit_tls = kind in {"http", "socks5", "vmess", "vless"} and option_enabled(proxy.get("tls"))
+        if not (implicit_tls or explicit_tls):
+            raise UnsupportedSurgeOption("ech_tls")
+        configured = ech.get("config")
+        try:
+            if configured not in (None, ""):
+                ech_config = inline_ech_config(configured)
+            else:
+                name = ech.get("query-server-name") or proxy.get("sni") or proxy.get("servername") or proxy["server"]
+                ech_config = lookup_ech(name)
+        except ECHError as exc:
+            raise UnsupportedSurgeOption(exc.args[0]) from None
     if reality:
         if kind != "vless" or not reality.get("public-key") or set(reality) - {"public-key", "short-id", "mldsa65-verify"}:
             raise UnsupportedSurgeOption("reality")
@@ -577,8 +594,8 @@ def surge_tls(proxy, kind, reality):
         "sni": sni,
         "skip-cert-verify": proxy.get("skip-cert-verify"),
         "server-cert-verify-name": verify_name,
-        "server-cert-fingerprint-sha256": fingerprint, "alpn": protocols,
-        "tls": True if kind in {"vmess", "vless"} and not reality and proxy.get("tls") else None,
+        "server-cert-fingerprint-sha256": fingerprint, "alpn": protocols, "ech-config": ech_config,
+        "tls": True if kind in {"vmess", "vless"} and not reality and option_enabled(proxy.get("tls")) else None,
         "reality-public-key": reality.get("public-key"), "reality-short-id": reality.get("short-id"),
         "reality-mldsa65-verify": reality.get("mldsa65-verify"),
     }
@@ -604,7 +621,7 @@ def surge_option(key, value):
     return f"{key}={value}"
 
 
-def surge_conversion(node):
+def surge_conversion(node, lookup_ech=None):
     if node.get("surge"):
         body = node["surge"]
         # An upstream subscription must not be able to launch a Mac process.
@@ -622,9 +639,9 @@ def surge_conversion(node):
             return None, "smux"
         reality = proxy.get("reality-opts") or {}
         wire_kind, options = surge_auth(proxy, kind)
-        options.update(surge_tls(proxy, kind, reality))
         options.update(surge_transport(proxy, kind, reality))
-        if kind in {"http", "socks5"} and proxy.get("tls"):
+        options.update(surge_tls(proxy, kind, reality, lookup_ech or ECHLookup()))
+        if kind in {"http", "socks5"} and option_enabled(proxy.get("tls")):
             wire_kind = {"http": "https", "socks5": "socks5-tls"}[kind]
         if kind in {"ss", "socks5"}:
             options["udp-relay"] = proxy.get("udp")

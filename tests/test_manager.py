@@ -204,6 +204,31 @@ class Integration(unittest.TestCase):
         self.assertEqual(row["spec"]["text"], NODES)
         self.assertEqual(row["node_count"], 4)
 
+    def test_surge_preview_exports_ech_for_the_reported_node_mix(self):
+        client = Client()
+        client.wait()
+        client.login()
+        config = base64.b64encode(b"\x00\x08\xfe\x0d\x00\x04\xff\xff\xff\xff").decode()
+        def ech_options():
+            return {"server": "example.org", "ech-opts": {"enable": True, "config": config}}
+
+        nodes = [{**ech_options(), "type": "anytls", "name": f"AnyTLS {i}", "port": 14000 + i, "password": "fixture"}
+                 for i in range(28)]
+        nodes.extend({**ech_options(), "type": "vmess", "name": f"VMess {i}", "port": 15000 + i,
+                      "tls": True, "uuid": "00000000-0000-4000-a000-000000000001"} for i in range(2))
+        result = client.request("/api/documents/source", 201, "POST", {
+            "name": "ECH preview fixture", "text": yaml.safe_dump({"proxies": nodes}),
+        })
+        path = f"/api/documents/{result['id']}/preview"
+        surge = client.request(path + "/surge")
+        self.assertEqual((surge["nodes"], surge["unsupported"]), (30, 0))
+        self.assertEqual(surge["text"].count(f"ech-config={config}"), 30)
+        self.assertIn("AnyTLS 27 = anytls", surge["text"])
+        self.assertIn("VMess 1 = vmess", surge["text"])
+        self.assertEqual(surge["unsupported_reasons"], {})
+        mihomo = client.request(path + "/mihomo")
+        self.assertEqual(len(yaml.safe_load(mihomo["text"])["proxies"]), 30)
+
     def test_cached_subscription_reparses_after_upgrade(self):
         if not os.getenv("DATABASE_URL"):
             self.skipTest("requires PostgreSQL")
