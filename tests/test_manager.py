@@ -229,6 +229,7 @@ vless://00000000-0000-4000-a000-000000000001@proxy.example.org:443?type=grpc#Uns
         preview = client.request(f"/api/documents/{source_id}/preview/surge")
         self.assertIn("Restored = anytls", preview["text"])
         self.assertEqual(preview["unsupported_protocols"], {"vless": 1})
+        self.assertEqual(preview["unsupported_reasons"], {"vless": {"grpc": 1}})
         self.assertEqual(preview["unsupported"], 1)
 
     def test_refresh_keeps_last_good_and_rejects_stale_write(self):

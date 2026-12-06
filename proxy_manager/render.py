@@ -6,7 +6,7 @@ from hashlib import sha256
 import yaml
 
 from .models import BUILTINS, Profile, Source
-from .nodes import to_surge
+from .nodes import surge_conversion
 from .raw import merge_mihomo, merge_surge
 
 TEST_URL = "https://www.gstatic.com/generate_204"
@@ -28,18 +28,24 @@ def select_nodes(source_rows, target, reserved=(), sort=False):
     nodes = {}
     occupied = {name.casefold() for name in BUILTINS | set(reserved)}
     unsupported = Counter()
+    reasons = {}
     for row in source_rows:
         source = Source.model_validate(row["spec"])
         for node in row["nodes"] or []:
             original = node["name"]
             if not matches(original, source.filters):
                 continue
-            value = to_surge(node) if target == "surge" else node.get("mihomo")
+            if target == "surge":
+                value, reason = surge_conversion(node)
+            else:
+                value, reason = node.get("mihomo"), None
             if not value:
                 proxy = node.get("mihomo") or {}
                 kind = proxy.get("type") or (node.get("surge") or "").partition(",")[0].strip()
                 kind = kind.lower() if isinstance(kind, str) and re.fullmatch(r"[A-Za-z0-9-]{1,30}", kind) else "unknown"
                 unsupported[kind] += 1
+                if reason:
+                    reasons.setdefault(kind, Counter())[reason] += 1
                 continue
             name = safe_name(source.filters.prefix + original + source.filters.suffix)
             identity = yaml.safe_dump({k: v for k, v in value.items() if k != "name"}, sort_keys=True) if target == "mihomo" else value
@@ -58,7 +64,7 @@ def select_nodes(source_rows, target, reserved=(), sort=False):
     result = list(nodes.values())
     if sort:
         result.sort(key=lambda item: item["name"].casefold())
-    return result, unsupported
+    return result, unsupported, reasons
 
 
 def scope_matches(rule, target):

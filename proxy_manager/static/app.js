@@ -463,6 +463,34 @@ function filename(kind, target) {
   return target === "mihomo" ? "mihomo.yaml" : kind === "profile" ? "surge.conf" : "surge.list";
 }
 
+const surgeSkipLabels = {
+  protocol: "Surge 匯出器沒有對應的協定",
+  external: "上游訂閱包含外部程式策略",
+  plugin: "使用了 Surge 匯出器無法轉換的 plugin",
+  dialer_proxy: "使用了上游代理鏈 dialer-proxy",
+  smux: "啟用了 smux.enabled",
+  transport: "network 傳輸方式無法轉換",
+  websocket: "WebSocket 選項無法轉換",
+  grpc: "gRPC 選項無法轉換",
+  xhttp: "XHTTP 選項無法轉換",
+  headers: "標頭的格式無法轉換",
+  uuid: "缺少 VMess UUID",
+  alter_id: "VMess alterId 格式有誤",
+  cipher: "VMess cipher 無法轉換",
+  password: "缺少密碼",
+  client_certificate: "使用了客戶端憑證或私鑰",
+  ech: "啟用了 ech-opts.enable",
+  reality: "REALITY 選項無法轉換",
+  reality_verification: "REALITY 與憑證驗證選項衝突",
+  fingerprint: "伺服器憑證指紋格式有誤",
+  alpn: "ALPN 格式有誤",
+  hysteria2_options: "使用了無法轉換的 Hysteria 2 選項",
+  hysteria2_obfs: "Hysteria 2 混淆設定無法轉換",
+  hysteria2_bandwidth: "Hysteria 2 頻寬格式有誤",
+  server: "伺服器位址格式有誤",
+  fields: "節點欄位格式無法轉換",
+};
+
 function exportsPanel(doc) {
   currentView = () => exportsPanel(doc);
   const path = "/documents/" + doc.id;
@@ -501,9 +529,13 @@ function exportsPanel(doc) {
       if (request !== requestNumber) return;
       const skipped = Object.entries(data.unsupported_protocols || {})
         .map(([protocol, count]) => `${protocol} (${count})`).join(" · ");
+      const reasons = Object.entries(data.unsupported_reasons || {}).flatMap(([protocol, entries]) =>
+        Object.entries(entries).map(([key, count]) =>
+          element("li", {}, `${protocol} (${count}) · ${t(surgeSkipLabels[key] || surgeSkipLabels.fields)}`)));
       body.replaceChildren(
-        data.nodes === null ? "" : p(t("輸出 {count} 個節點 · 略過 {skipped} 個不支援的節點", {count: data.nodes, skipped: data.unsupported})),
+        data.nodes === null ? "" : p(t("輸出 {count} 個節點 · 略過 {skipped} 個節點", {count: data.nodes, skipped: data.unsupported})),
         skipped ? p(t("略過的協定：{protocols}", {protocols: skipped})) : "",
+        reasons.length ? element("ul", {class: "preview-reasons"}, reasons) : "",
         element("pre", {}, data.text),
         div("toolbar", button(t("下載檔案"), () => {
           const url = URL.createObjectURL(new Blob([data.text], {type: "text/plain;charset=utf-8"}));

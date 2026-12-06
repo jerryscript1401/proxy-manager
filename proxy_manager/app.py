@@ -229,15 +229,15 @@ def create_app(store=None, password=None, session_key=None, secure_cookie=None, 
         if row["kind"] == "source":
             if row["refreshed_at"] is None:
                 raise HTTPException(503, "订阅尚未成功刷新")
-            nodes, unsupported = select_nodes([row], target)
-            return node_file(nodes, target), (len(nodes), unsupported)
+            nodes, unsupported, reasons = select_nodes([row], target)
+            return node_file(nodes, target), (len(nodes), unsupported, reasons)
         profile = Profile.model_validate(row["spec"])
         sources = [related[doc_id] for doc_id in dict.fromkeys(profile.sources)]
         rulesets = {key: RuleSet.model_validate(record["spec"]) for key, record in related.items()
                     if record["kind"] == "ruleset"}
         reserved = [group.name for group in profile.groups] + profile.extra_policies(target)
-        nodes, unsupported = select_nodes(sources, target, reserved, profile.sort)
-        return profile_file(profile, nodes, rulesets, target), (len(nodes), unsupported)
+        nodes, unsupported, reasons = select_nodes(sources, target, reserved, profile.sort)
+        return profile_file(profile, nodes, rulesets, target), (len(nodes), unsupported, reasons)
 
     @app.get("/api/documents/{document_id}/preview/{target}", dependencies=protected)
     def preview(document_id: UUID, target: Target):
@@ -247,6 +247,7 @@ def create_app(store=None, password=None, session_key=None, secure_cookie=None, 
             "nodes": counts[0] if counts else None,
             "unsupported": sum(counts[1].values()) if counts else None,
             "unsupported_protocols": dict(counts[1]) if counts else {},
+            "unsupported_reasons": counts[2] if counts else {},
         }
 
     @app.get("/s/{token}/{filename}")
