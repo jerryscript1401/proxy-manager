@@ -3,7 +3,7 @@ import json
 import unittest
 from urllib.parse import quote
 
-from proxy_manager.nodes import parse_nodes, to_surge
+from proxy_manager.nodes import parse_nodes, surge_conversion, to_surge
 
 ID = "00000000-0000-4000-a000-000000000001"
 REALITY_KEY = "g9tX60N8g3_gotD3wFeHTXf_Jl33ltCYqd0-5A_nxXQ"
@@ -97,6 +97,28 @@ proxies:
                            ['password="test,one"', "sni=off"])
         self.assertExports("anytls://test@example.org/?sni=192.0.2.20",
                            ["sni=off", "server-cert-verify-name=192.0.2.20"])
+
+    def test_transport_aliases_and_disabled_scalar_options(self):
+        fixture = f"""
+proxies:
+  - {{name: AnyTLS, type: anytls, server: example.org, port: 443, password: test, network: tls, smux: {{enabled: "false"}}, ech-opts: {{enable: "false"}}}}
+  - {{name: VMess, type: vmess, server: example.org, port: 443, uuid: "{ID}", alterId: null, network: httpupgrade, ws-opts: {{path: /edge}}}}
+"""
+        anytls, vmess = parse_nodes(fixture)
+        self.assertIn("password=test", to_surge(anytls))
+        self.assertIn("ws-http-upgrade=true", to_surge(vmess))
+        self.assertIn("vmess-aead=true", to_surge(vmess))
+
+    def test_reasons_use_fixed_keys(self):
+        fixture = f"""
+proxies:
+  - {{name: AnyTLS, type: anytls, server: example.org, port: 443, password: synthetic, smux: {{enabled: true}}}}
+  - {{name: VMess, type: vmess, server: example.org, port: 443, uuid: "{ID}", network: grpc}}
+  - {{name: Pin, type: anytls, server: example.org, port: 443, password: synthetic, fingerprint: synthetic-invalid-pin}}
+"""
+        self.assertEqual([surge_conversion(node) for node in parse_nodes(fixture)], [
+            (None, "smux"), (None, "transport"), (None, "fingerprint"),
+        ])
 
     def test_unsupported_options_do_not_get_downgraded(self):
         yaml = """

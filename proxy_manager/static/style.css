@@ -95,3 +95,5 @@ pre { margin: 0; background: #edf3ee; border-radius: .5rem; padding: .8rem; max-
   .brand { font-size: .92rem; }
   #logout { padding: .38rem .45rem; }
 }
+
+.preview-reasons { margin: 0; padding-inline-start: 1.4rem; color: var(--muted); }

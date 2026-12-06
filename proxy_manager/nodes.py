@@ -387,16 +387,32 @@ XHTTP_OPTIONS = (
 XHTTP_URI_KEYS = {uri: mihomo for mihomo, uri, _ in XHTTP_OPTIONS}
 
 
+class UnsupportedSurgeOption(ValueError):
+    """A fixed diagnostic key that is safe to display in the preview."""
+
+
+def option_enabled(value):
+    if isinstance(value, str) and value.strip().lower() in {"false", "0", "f"}:
+        return False
+    return bool(value)
+
+
 def header_pairs(headers):
     if any(":" in key or "|" in key or "|" in value for key, value in headers.items()):
-        raise ValueError
+        raise UnsupportedSurgeOption("headers")
     return "|".join(f"{key}:{value}" for key, value in headers.items())
 
 
 def surge_transport(proxy, kind, reality):
-    network = proxy.get("network") or "tcp"
+    network = (proxy.get("network") or "tcp").strip().lower()
+    network = {"raw": "tcp", "websocket": "ws"}.get(network, network)
+    if kind == "anytls" and network == "tls":
+        network = "tcp"
+    upgrade = network == "httpupgrade"
+    if upgrade:
+        network = "ws"
     if network not in SURGE_TRANSPORTS.get(kind, {"tcp"}):
-        raise ValueError
+        raise UnsupportedSurgeOption("transport")
     if kind == "vless":
         flow = proxy.get("flow") or ""
         encrypted = proxy.get("encryption") not in (None, "", "none")
@@ -409,24 +425,24 @@ def surge_transport(proxy, kind, reality):
         opts = proxy.get("ws-opts") or {}
         known = {"path", "headers", "v2ray-http-upgrade", "max-early-data", "early-data-header-name"}
         if (reality or any(value for key, value in opts.items() if key not in known)
-                or (opts.get("max-early-data") and not opts.get("v2ray-http-upgrade"))):
-            raise ValueError
+                or (opts.get("max-early-data") and not (upgrade or opts.get("v2ray-http-upgrade")))):
+            raise UnsupportedSurgeOption("websocket")
         return {
             "ws": True, "ws-path": opts.get("path"),
             "ws-headers": header_pairs(opts.get("headers") or {}),
-            "ws-http-upgrade": True if opts.get("v2ray-http-upgrade") else None,
+            "ws-http-upgrade": True if upgrade or opts.get("v2ray-http-upgrade") else None,
         }
     if network == "grpc":
         opts = proxy.get("grpc-opts") or {}
         names = {"grpc-service-name", "grpc-authority", "grpc-mode"}
         if not (reality or proxy.get("tls")) or any(value for key, value in opts.items() if key not in names):
-            raise ValueError
+            raise UnsupportedSurgeOption("grpc")
         return {"grpc": True, **{key: value for key, value in opts.items() if key in names}}
     if network == "xhttp":
         opts = proxy.get("xhttp-opts") or {}
         fields = {mihomo: surge for mihomo, _, surge in XHTTP_OPTIONS}
         if any(value for key, value in opts.items() if key not in {"path", "host", "mode", "headers"} and key not in fields):
-            raise ValueError
+            raise UnsupportedSurgeOption("xhttp")
         return {
             "xhttp": True, "xhttp-path": opts.get("path"), "xhttp-host": opts.get("host"),
             "xhttp-mode": opts.get("mode"), "xhttp-headers": header_pairs(opts.get("headers") or {}),
@@ -469,9 +485,13 @@ def surge_auth(proxy, kind):
         return kind, options
     if kind == "vmess":
         cipher = (proxy.get("cipher") or "auto").strip().lower()
-        aid = proxy.get("alterId", 0)
-        if not proxy.get("uuid") or not re.fullmatch(r"[0-9]{1,5}", str(aid)) or int(aid) > 65535:
-            raise ValueError
+        aid = proxy.get("alterId")
+        if aid is None or aid == "":
+            aid = 0
+        if not proxy.get("uuid"):
+            raise UnsupportedSurgeOption("uuid")
+        if not re.fullmatch(r"[0-9]{1,5}", str(aid)) or int(aid) > 65535:
+            raise UnsupportedSurgeOption("alter_id")
         # VMess servers read the client's cipher from its request. Keep the
         # previous AES-GCM fallback for none/zero, which Surge cannot declare.
         ciphers = {
@@ -480,7 +500,7 @@ def surge_auth(proxy, kind):
             "chacha20-ietf-poly1305": "chacha20-ietf-poly1305",
         }
         if cipher not in ciphers:
-            raise ValueError
+            raise UnsupportedSurgeOption("cipher")
         return kind, {"username": proxy["uuid"], "vmess-aead": int(aid) == 0, "encrypt-method": ciphers[cipher]}
     if kind == "vless":
         encryption = proxy.get("encryption")
@@ -513,29 +533,33 @@ def surge_auth(proxy, kind):
             raise ValueError
         return kind, {"username": proxy["username"], "password": password, "server-fingerprint": entries}
     if kind in {"trojan", "anytls", "hysteria2"} and not password:
-        raise ValueError
+        raise UnsupportedSurgeOption("password")
     return kind, {"username": proxy.get("username"), "password": password}
 
 
 def surge_tls(proxy, kind, reality):
     ech = proxy.get("ech-opts") or {}
-    if proxy.get("certificate") or proxy.get("private-key") or ech.get("enable"):
-        raise ValueError
+    if proxy.get("certificate") or proxy.get("private-key"):
+        raise UnsupportedSurgeOption("client_certificate")
+    if option_enabled(ech.get("enable")):
+        raise UnsupportedSurgeOption("ech")
     if reality:
         if kind != "vless" or not reality.get("public-key") or set(reality) - {"public-key", "short-id", "mldsa65-verify"}:
-            raise ValueError
+            raise UnsupportedSurgeOption("reality")
         if any(proxy.get(key) for key in ("fingerprint", "name-cert-verify", "skip-cert-verify")):
-            raise ValueError
+            raise UnsupportedSurgeOption("reality_verification")
     fingerprint = proxy.get("fingerprint")
     if fingerprint:
-        fingerprint = fingerprint.replace(":", "").lower()
+        if not isinstance(fingerprint, str):
+            raise UnsupportedSurgeOption("fingerprint")
+        fingerprint = fingerprint.strip().replace(":", "").lower()
         if not re.fullmatch(r"[a-f0-9]{64}", fingerprint):
-            raise ValueError
+            raise UnsupportedSurgeOption("fingerprint")
     protocols = proxy.get("alpn")
     if isinstance(protocols, str):
         protocols = [item.strip() for item in re.split(r"[,|]", protocols) if item.strip()]
     if protocols and (not isinstance(protocols, list) or any(not re.fullmatch(r"[A-Za-z0-9._/+-]+", item) for item in protocols)):
-        raise ValueError
+        raise UnsupportedSurgeOption("alpn")
     sni = proxy.get("sni") or proxy.get("servername")
     verify_name = proxy.get("name-cert-verify")
     if kind == "tuic" and proxy.get("disable-sni"):
@@ -580,17 +604,22 @@ def surge_option(key, value):
     return f"{key}={value}"
 
 
-def to_surge(node):
+def surge_conversion(node):
     if node.get("surge"):
         body = node["surge"]
         # An upstream subscription must not be able to launch a Mac process.
-        return None if body.partition(",")[0].strip().lower() == "external" else body
+        return (None, "external") if body.partition(",")[0].strip().lower() == "external" else (body, None)
     proxy = node.get("mihomo") or {}
     kind = proxy.get("type")
     try:
-        if (kind not in SURGE_KINDS or (kind != "ss" and proxy.get("plugin")) or proxy.get("dialer-proxy")
-                or (proxy.get("smux") or {}).get("enabled")):
-            return None
+        if kind not in SURGE_KINDS:
+            return None, "protocol"
+        if kind != "ss" and proxy.get("plugin"):
+            return None, "plugin"
+        if proxy.get("dialer-proxy"):
+            return None, "dialer_proxy"
+        if option_enabled((proxy.get("smux") or {}).get("enabled")):
+            return None, "smux"
         reality = proxy.get("reality-opts") or {}
         wire_kind, options = surge_auth(proxy, kind)
         options.update(surge_tls(proxy, kind, reality))
@@ -603,22 +632,28 @@ def to_surge(node):
             options.update(surge_quic(proxy))
         if kind == "hysteria2":
             if proxy.get("realm-opts") or proxy.get("obfs-min-packet-size") or proxy.get("obfs-max-packet-size"):
-                return None
+                return None, "hysteria2_options"
             obfs = proxy.get("obfs")
             if obfs:
                 if obfs not in {"salamander", "gecko"} or not proxy.get("obfs-password"):
-                    return None
+                    return None, "hysteria2_obfs"
                 options[f"{obfs}-password"] = proxy["obfs-password"]
             if proxy.get("down"):
                 bandwidth = re.fullmatch(r"(\d+)(?:\s*Mbps)?", str(proxy["down"]), re.IGNORECASE)
                 if not bandwidth:
-                    return None
+                    return None, "hysteria2_bandwidth"
                 options["download-bandwidth"] = bandwidth[1]
         host, port = proxy["server"], proxy["port"]
         if re.search(r'[,\s"\x00-\x1f]', host):
-            return None
+            return None, "server"
         parts = [wire_kind, host, str(port)]
         parts.extend(surge_option(key, value) for key, value in options.items() if value not in (None, "", []))
-    except (ValueError, TypeError, AttributeError):
-        return None
-    return ", ".join(parts)
+    except UnsupportedSurgeOption as exc:
+        return None, exc.args[0]
+    except (ValueError, TypeError, AttributeError, KeyError):
+        return None, "fields"
+    return ", ".join(parts), None
+
+
+def to_surge(node):
+    return surge_conversion(node)[0]
