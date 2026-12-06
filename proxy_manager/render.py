@@ -5,6 +5,7 @@ from hashlib import sha256
 
 import yaml
 
+from .ech import ECHLookup
 from .models import BUILTINS, Profile, Source
 from .nodes import surge_conversion
 from .raw import merge_mihomo, merge_surge
@@ -29,6 +30,7 @@ def select_nodes(source_rows, target, reserved=(), sort=False):
     occupied = {name.casefold() for name in BUILTINS | set(reserved)}
     unsupported = Counter()
     reasons = {}
+    lookup_ech = ECHLookup() if target == "surge" else None
     for row in source_rows:
         source = Source.model_validate(row["spec"])
         for node in row["nodes"] or []:
@@ -36,7 +38,7 @@ def select_nodes(source_rows, target, reserved=(), sort=False):
             if not matches(original, source.filters):
                 continue
             if target == "surge":
-                value, reason = surge_conversion(node)
+                value, reason = surge_conversion(node, lookup_ech)
             else:
                 value, reason = node.get("mihomo"), None
             if not value:
