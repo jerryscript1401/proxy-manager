@@ -1,4 +1,22 @@
 const messages = {
+  "規則集已刷新": ["规则集已刷新", "Rule set refreshed"],
+  "手動維護": ["手动维护", "Manual"],
+  "從 URL 匯入": ["从 URL 导入", "Import from URL"],
+  "規則集來源": ["规则集来源", "Rule set source"],
+  "規則集網址": ["规则集地址", "Rule set URL"],
+  "Mihomo 規則集類型": ["Mihomo 规则集类型", "Mihomo rule set type"],
+  "Classical（完整匹配規則）": ["Classical（完整匹配规则）", "Classical (routing predicates)"],
+  "Domain（域名清單）": ["Domain（域名列表）", "Domain (hostnames)"],
+  "IP-CIDR（網段清單）": ["IP-CIDR（网段列表）", "IP-CIDR (network ranges)"],
+  "填 0 只手動刷新，或輸入至少 5 分鐘。": ["填 0 仅手动刷新，或输入至少 5 分钟。", "Enter 0 for manual refresh, or at least 5 minutes."],
+  "伺服器定時拉取並將規則寫入配置，客戶端只更新配置訂閱。": ["服务器定时拉取并将规则写入配置，客户端只更新配置订阅。", "The server refreshes these rules and embeds them in the client profile."],
+  "未發現可判定的規則覆蓋。": ["未发现可判定的规则覆盖。", "No detectable rule overlaps."],
+  "規則覆蓋與重複（{count}）": ["规则覆盖与重复（{count}）", "Rule overlaps and duplicates ({count})"],
+  "顯示前 {count} 項。": ["显示前 {count} 项。", "Showing the first {count} entries."],
+  "重複匹配，策略相同": ["重复匹配，策略相同", "Duplicate match with the same policy"],
+  "前面的規則覆蓋後面的規則": ["前面的规则覆盖后面的规则", "Earlier rule covers the later match"],
+  "前面的規則覆蓋部分較廣的匹配": ["前面的规则覆盖部分较广的匹配", "Earlier rule covers part of the later match"],
+  "Surge 略過了無法可靠轉換的遠程規則。": ["Surge 跳过了无法可靠转换的远程规则。", "Remote rules without a reliable Surge equivalent were skipped."],
   "工作區": ["工作区", "Workspace"],
   "介面語言": ["界面语言", "Language"],
   "登入以管理訂閱、策略組和規則。": ["登录以管理订阅、策略组和规则。", "Sign in to manage subscriptions, groups, and rules."],
@@ -165,6 +183,18 @@ const messages = {
 };
 
 const errors = {
+  "此项正在刷新": ["此項正在刷新", "This item is already refreshing."],
+  "只有订阅和远程规则集可以刷新": ["只有訂閱和遠程規則集可以刷新", "Only subscriptions and remote rule sets can be refreshed."],
+  "刷新期间规则集已修改，请重新刷新": ["刷新期間規則集已修改，請重新刷新", "The rule set changed during refresh. Try refreshing again."],
+  "规则集含有空字符": ["規則集含有空字元", "The rule set contains a NUL character."],
+  "规则集 YAML 不支持锚点或别名": ["規則集 YAML 不支援錨點或別名", "Rule set YAML cannot use anchors or aliases."],
+  "规则集 YAML 无法解析": ["規則集 YAML 無法解析", "Could not parse the rule set YAML."],
+  "规则集 YAML 必须包含 payload 列表": ["規則集 YAML 必須包含 payload 清單", "Rule set YAML must contain a payload list."],
+  "规则集未包含可导入的规则": ["規則集未包含可匯入的規則", "The rule set contains no importable rules."],
+  "规则集条目数量超过 10000": ["規則集條目數量超過 10000", "The rule set contains more than 10,000 items."],
+  "无法下载规则集，请检查地址、编码和服务器连通性": ["無法下載規則集，請檢查網址、編碼和伺服器連線", "Could not download the rule set. Check the URL, encoding, and upstream connectivity."],
+  "请选择规则集地址或手动规则": ["請選擇規則集網址或手動規則", "Use a rule set URL or enter rules manually."],
+  "配置引用的远程规则超过 100000 条": ["配置引用的遠程規則超過 100000 條", "The profile references more than 100,000 remote rules."],
   "请先登录": ["請先登入", "Sign in first."],
   "请提供登录信息": ["請提供登入資料", "Enter your sign-in details."],
   "尝试次数过多，请稍后再试": ["嘗試次數過多，請稍後再試", "Too many attempts. Try again later."],
@@ -250,6 +280,9 @@ export function translateError(detail) {
   let translated = Object.hasOwn(errors, last) ? errors[last][index] : last;
   const upstream = /^上游返回 HTTP (\d+)$/.exec(last);
   if (upstream) translated = index ? `The upstream returned HTTP ${upstream[1]}.` : `上游回傳 HTTP ${upstream[1]}`;
+  const ruleItem = /^规则集第 (\d+) 项格式不受支持，请检查类型和内容$/.exec(last);
+  if (ruleItem) translated = index ? `Check the provider type and syntax at rule item ${ruleItem[1]}.`
+    : `規則集第 ${ruleItem[1]} 項格式不受支援，請檢查類型和內容`;
   const dependency = /^请先从配置「(.+)」中移除此项$/.exec(last);
   if (dependency) translated = index ? `Remove this item from “${dependency[1]}” first.` : `請先從配置「${dependency[1]}」移除此項`;
   return [...messages, translated].join(" · ");

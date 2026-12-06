@@ -6,6 +6,7 @@ import hmac
 import logging
 import os
 import time
+from collections import Counter
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from threading import Lock
@@ -22,6 +23,7 @@ from .fetch import download
 from .models import Kind, MODELS, Profile, RuleSet, Target
 from .nodes import parse_nodes
 from .render import MAX_NODES, node_file, profile_file, rules_file, select_nodes
+from .rule_import import materialize_rules
 from .store import Store
 
 STATIC = Path(__file__).with_name("static")
@@ -59,7 +61,8 @@ def materialize(spec):
     return nodes
 
 
-def create_app(store=None, password=None, session_key=None, secure_cookie=None, loader=materialize):
+def create_app(store=None, password=None, session_key=None, secure_cookie=None, loader=materialize,
+               rule_loader=materialize_rules):
     store = store or Store(os.environ["DATABASE_URL"])
     password = password if password is not None else os.environ["ADMIN_PASSWORD"]
     session_key = session_key if session_key is not None else os.environ["SESSION_KEY"]
@@ -76,9 +79,9 @@ def create_app(store=None, password=None, session_key=None, secure_cookie=None, 
         while True:
             try:
                 for row in await asyncio.to_thread(store.due):
-                    await asyncio.to_thread(store.refresh, row["id"], loader, True)
+                    await asyncio.to_thread(store.refresh, row["id"], loader, True, rule_loader=rule_loader)
             except psycopg.Error:
-                LOG.warning("Could not refresh due subscriptions")
+                LOG.warning("Could not refresh due subscriptions or rule sets")
             await asyncio.sleep(30)
 
     @asynccontextmanager
@@ -191,9 +194,8 @@ def create_app(store=None, password=None, session_key=None, secure_cookie=None, 
             error = exc.errors(include_url=False, include_input=False)[0]
             location = ".".join(map(str, error["loc"]))
             raise HTTPException(422, " · ".join(filter(None, [location, error["msg"]]))) from None
-        document_id = await asyncio.to_thread(
-            store.save, kind, spec, document_id, revision, loader if kind == "source" else None
-        )
+        fetch = loader if kind == "source" else rule_loader if kind == "ruleset" and spec.url else None
+        document_id = await asyncio.to_thread(store.save, kind, spec, document_id, revision, fetch)
         return {"id": document_id, "problem": None}
 
     @app.post("/api/documents/{kind}", dependencies=protected, status_code=201)
@@ -210,7 +212,7 @@ def create_app(store=None, password=None, session_key=None, secure_cookie=None, 
 
     @app.post("/api/documents/{document_id}/refresh", dependencies=protected)
     def refresh_document(document_id: UUID):
-        return {"problem": store.refresh(document_id, loader)}
+        return {"problem": store.refresh(document_id, loader, rule_loader=rule_loader)}
 
     @app.put("/api/documents/{document_id}/share/{action}", dependencies=protected)
     def set_share(document_id: UUID, action: str):
@@ -221,11 +223,12 @@ def create_app(store=None, password=None, session_key=None, secure_cookie=None, 
             raise HTTPException(404, "项目不存在")
         return result
 
-    def generate(row, related, target):
+    def generate(row, related, target, report=None):
         if not row:
             raise HTTPException(404, "链接无效或已撤销")
         if row["kind"] == "ruleset":
-            return rules_file(RuleSet.model_validate(row["spec"]), target), None
+            ruleset = RuleSet.model_validate(row["spec"])
+            return rules_file(ruleset, target, row["rule_snapshot"], report["skipped"] if report else None), None
         if row["kind"] == "source":
             if row["refreshed_at"] is None:
                 raise HTTPException(503, "订阅尚未成功刷新")
@@ -237,17 +240,23 @@ def create_app(store=None, password=None, session_key=None, secure_cookie=None, 
                     if record["kind"] == "ruleset"}
         reserved = [group.name for group in profile.groups] + profile.extra_policies(target)
         nodes, unsupported, reasons = select_nodes(sources, target, reserved, profile.sort)
-        return profile_file(profile, nodes, rulesets, target), (len(nodes), unsupported, reasons)
+        snapshots = {key: related[key]["rule_snapshot"] for key in rulesets if rulesets[key].url}
+        body = profile_file(profile, nodes, rulesets, target, snapshots=snapshots, report=report)
+        return body, (len(nodes), unsupported, reasons)
 
     @app.get("/api/documents/{document_id}/preview/{target}", dependencies=protected)
     def preview(document_id: UUID, target: Target):
-        body, counts = generate(*store.export(document_id=document_id), target)
+        report = {"skipped": Counter()}
+        body, counts = generate(*store.export(document_id=document_id), target, report)
         return {
             "text": body,
             "nodes": counts[0] if counts else None,
             "unsupported": sum(counts[1].values()) if counts else None,
             "unsupported_protocols": dict(counts[1]) if counts else {},
             "unsupported_reasons": counts[2] if counts else {},
+            "skipped_rules": [{"ruleset": name, "type": kind, "count": count}
+                              for (name, kind), count in report["skipped"].items()],
+            "rule_conflicts": report.get("conflicts"),
         }
 
     @app.get("/s/{token}/{filename}")
