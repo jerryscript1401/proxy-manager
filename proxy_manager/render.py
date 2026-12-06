@@ -8,10 +8,13 @@ import yaml
 from .ech import ECHLookup
 from .models import BUILTINS, Profile, Source
 from .nodes import surge_conversion
-from .raw import merge_mihomo, merge_surge
+from .raw import merge_mihomo, merge_surge, surge_sections
+from .rule_conflicts import find_rule_conflicts
+from .rule_import import surge_match
 
 TEST_URL = "https://www.gstatic.com/generate_204"
 MAX_NODES = 10000
+MAX_IMPORTED_PROFILE_RULES = 100000
 
 
 def matches(name, filters):
@@ -73,8 +76,7 @@ def scope_matches(rule, target):
     return rule.scope in ("common", target)
 
 
-def rule_line(rule, policy=None, no_resolve=False):
-    operands = rule.match
+def rule_line(operands, policy=None, no_resolve=False):
     suffix = ""
     if operands.endswith(",no-resolve"):
         operands = operands[:-len(",no-resolve")]
@@ -88,8 +90,21 @@ def dump_yaml(data):
     return yaml.safe_dump(data, sort_keys=False, allow_unicode=True, width=1000)
 
 
-def rules_file(ruleset, target):
-    rules = [rule_line(rule) for rule in ruleset.rules if scope_matches(rule, target)]
+def ruleset_matches(ruleset, snapshot, target, skipped):
+    if not ruleset.url:
+        yield from (rule.match for rule in ruleset.rules if scope_matches(rule, target))
+        return
+    for match in snapshot or ():
+        value = surge_match(match) if target == "surge" else match
+        if value:
+            yield value
+        elif skipped is not None:
+            key = (ruleset.name, match.partition(",")[0])
+            skipped[key] += 1
+
+
+def rules_file(ruleset, target, snapshot=None, skipped=None):
+    rules = list(ruleset_matches(ruleset, snapshot, target, skipped))
     return "\n".join(rules) + "\n" if target == "surge" else dump_yaml({"payload": rules})
 
 
@@ -99,7 +114,7 @@ def node_file(nodes, target):
     return "\n".join(f'{item["name"]} = {item["value"]}' for item in nodes) + "\n"
 
 
-def profile_file(profile: Profile, nodes, rulesets, target):
+def profile_file(profile: Profile, nodes, rulesets, target, *, snapshots=None, report=None):
     groups = []
     for group in profile.groups:
         eligible = set(group.sources or profile.sources)
@@ -115,9 +130,25 @@ def profile_file(profile: Profile, nodes, rulesets, target):
             members.append("DIRECT")
         groups.append((group, members))
     rules = []
+    origins = []
+    imported_count = 0
+    skipped = report["skipped"] if report is not None else None
+    snapshots = snapshots or {}
     for route in profile.routes:
-        entries = rulesets[route.ruleset].rules if route.ruleset else [route.rule]
-        rules.extend(rule_line(rule, route.policy, route.no_resolve) for rule in entries if scope_matches(rule, target))
+        ruleset = rulesets[route.ruleset] if route.ruleset else None
+        if ruleset:
+            snapshot = snapshots.get(route.ruleset)
+            if snapshot:
+                imported_count += len(snapshot)
+                if imported_count > MAX_IMPORTED_PROFILE_RULES:
+                    raise ValueError("配置引用的远程规则超过 100000 条")
+            entries = ruleset_matches(ruleset, snapshot, target, skipped)
+        else:
+            entries = [route.rule.match] if scope_matches(route.rule, target) else []
+        for entry in entries:
+            rules.append(rule_line(entry, route.policy, route.no_resolve))
+            if report is not None:
+                origins.append(ruleset.name if ruleset else "")
     if target == "mihomo":
         providers = {}
         group_rows = []
@@ -144,7 +175,10 @@ def profile_file(profile: Profile, nodes, rulesets, target):
         }
         if providers:
             config["proxy-providers"] = providers
-        return dump_yaml(merge_mihomo(config, profile.raw_mihomo, profile.fallback))
+        config = merge_mihomo(config, profile.raw_mihomo, profile.fallback)
+        if report is not None:
+            report["conflicts"] = find_rule_conflicts(config["rules"], origins)
+        return dump_yaml(config)
     group_lines = []
     for group, members in groups:
         entries = [group.mode, *members]
@@ -157,4 +191,7 @@ def profile_file(profile: Profile, nodes, rulesets, target):
         "[General]", "loglevel = notify", f"proxy-test-url = {TEST_URL}", "", "[Proxy]", node_file(nodes, target).rstrip(),
         "", "[Proxy Group]", *group_lines, "", "[Rule]", *rules,
     ])
-    return merge_surge(body, profile.raw_surge, profile.fallback)
+    body = merge_surge(body, profile.raw_surge, profile.fallback)
+    if report is not None:
+        report["conflicts"] = find_rule_conflicts(surge_sections(body)["rule"][1], origins)
+    return body

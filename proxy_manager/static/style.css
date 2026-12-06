@@ -97,3 +97,6 @@ pre { margin: 0; background: #edf3ee; border-radius: .5rem; padding: .8rem; max-
 }
 
 .preview-reasons { margin: 0; padding-inline-start: 1.4rem; color: var(--muted); }
+
+.rule-conflicts li { margin-block: .6rem; }
+.rule-conflicts code { display: block; overflow-wrap: anywhere; }

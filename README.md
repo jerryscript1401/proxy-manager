@@ -22,10 +22,19 @@ docker compose up -d --pull always --wait
 1. 在「上游订阅」填入 HTTP(S) 订阅地址或直接粘贴节点。URL 支持自定义 User-Agent 和自动刷新。失败的刷新会保留最近一次成功结果。可按名称保留、排除节点，并添加前缀与后缀。
 2. 在「配置文件」勾选上游并创建策略组。每个组可以选择自己的上游子集，使用节点原始名称做不区分大小写的筛选。样式如 `*香港*` 或 `*到期*`，每行一个。选择组类型、规则的匹配顺序和兜底策略后即可预览。
 3. 添加通用、Surge 专属或 Mihomo 专属规则。通用规则有类型下拉菜单。专属规则填写客户端语法的匹配部分，例如 `DST-PORT,443`，目标策略通过下拉菜单选择。Mihomo 和 Surge 各自只接收通用与适用的专属规则。
-4. 「规则集」支持逐条编辑或按客户端批量粘贴。配置可以引用规则集，生成时会按原顺序将规则展开。规则集也能独立分享，分别导出 Surge 规则文本和 Mihomo classical provider YAML。
+4. 在「规则集」可以从 URL 导入 Mihomo 规则，或逐条编辑、批量粘贴。配置引用规则集时会按路由顺序将规则展开。规则集也能独立分享，分别导出 Surge 规则文本和 Mihomo classical provider YAML。
 5. 在「预览与链接」检查输出、下载文件，或为同一份配置生成 Surge 和 Mihomo 两种 URL。持有 URL 即可读取输出。轮换或撤销会使已有链接失效。
 
 支持常见的 Mihomo/Clash YAML 节点列表、Surge 节点列表、常见 URI 及 Base64 URI 列表。Mihomo YAML 节点可直接进入 Mihomo 输出，Surge 节点可以直接进入 Surge 输出。Surge 跨格式转换支持 Shadowsocks（含 simple-obfs）、VMess、Trojan、HTTP(S)、SOCKS5、Hysteria 2、VLESS、TUIC、AnyTLS、Snell 和密码认证的 SSH。部分传输选项需要较新的客户端，预览会提示无法转换的节点数量。Surge 与 Mihomo 的专属匹配语法由对应客户端解释。
+
+## 从 URL 导入规则集
+
+1. 在「规则集 → 添加规则集」选择「从 URL 导入」，输入公开的 HTTP(S) 文件地址。`ai_rules.yaml` 一类包含 `DOMAIN-SUFFIX,example.org` 的规则文件选择 Classical。仅列出域名的文件选择 Domain，网段文件选择 IP-CIDR。支持带 `payload` 的 YAML 和每行一条规则的文本。
+2. 保存时下载第一份快照。默认每 60 分钟刷新，也可以设为 0 后手动刷新。后续下载或解析失败时，列表显示错误，配置继续使用最后一次成功的快照。
+3. 在「配置文件 → 路由规则」添加「引用规则集」，选择这个规则集和目标策略组。规则直接写入 Mihomo 和 Surge 的主配置，客户端更新原有配置订阅时即可获取新规则。
+4. 「输出预览」显示后端跳过的 Surge 规则类型以及规则覆盖关系。较早的规则优先。可检测相同匹配条件、域名后缀和 IP 网段的覆盖或部分重叠。复杂表达式和客户端自行获取的规则不会参与这项比较。
+
+Surge 自动转换常用域名匹配、CIDR、部分 GEOIP / IP-ASN 和端口规则。像 `GEOSITE`、域名正则、逻辑表达式这样暂未转换的规则仍可用于 Mihomo，并在 Surge 预览列出。二进制 MRS 请在上游选择对应的 YAML 或文本版本。
 
 ## 测试与发布
 
