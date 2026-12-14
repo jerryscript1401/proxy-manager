@@ -184,7 +184,11 @@ function showList() {
 }
 
 function subtitle(doc) {
-  if (doc.kind === "ruleset") return t("{count} 條規則", {count: doc.spec.rules.length});
+  if (doc.kind === "ruleset") {
+    const count = t("{count} 條規則", {count: doc.rule_count});
+    const updated = doc.refreshed_at ? t("更新於 {date}", {date: new Date(doc.refreshed_at).toLocaleString(language)}) : t("等待首次更新");
+    return doc.spec.url ? `${count} · ${updated}` : count;
+  }
   if (doc.kind === "profile") return t("{sources} 個上游 · {groups} 個策略組 · {routes} 條路由", {
     sources: doc.spec.sources.length, groups: doc.spec.groups.length, routes: doc.spec.routes.length,
   });
@@ -194,12 +198,12 @@ function subtitle(doc) {
 
 function documentCard(doc) {
   const actions = div("toolbar", button(t("編輯"), () => edit(doc)), button(t("預覽與連結"), () => exportsPanel(doc)));
-  if (doc.kind === "source") actions.append(button(t("刷新"), async event => {
+  if (doc.kind === "source" || (doc.kind === "ruleset" && doc.spec.url)) actions.append(button(t("刷新"), async event => {
     await busy(event.currentTarget, async () => {
       const {problem} = await api(`/documents/${doc.id}/refresh`, "POST");
       await load();
       showList();
-      report(problem ? translateError(problem) : t("訂閱已刷新"));
+      report(problem ? translateError(problem) : t(doc.kind === "ruleset" ? "規則集已刷新" : "訂閱已刷新"));
     });
   }));
   return element("article", {class: "panel item"},
@@ -311,6 +315,11 @@ function repeat(list, factory, addedText, fallback, onChange = () => {}) {
 }
 
 function rulesetEditor(spec = {rules: []}) {
+  const mode = select([["manual", t("手動維護")], ["remote", t("從 URL 匯入")]], spec.url ? "remote" : "manual");
+  const url = input(spec.url || "", {type: "url", placeholder: "https://raw.githubusercontent.com/…", maxLength: 4096});
+  const behavior = select([["classical", t("Classical（完整匹配規則）")], ["domain", t("Domain（域名清單）")],
+    ["ipcidr", t("IP-CIDR（網段清單）")]], spec.behavior || "classical");
+  const interval = input(spec.refresh_minutes ?? 60, {type: "number", min: 0, max: 10080, required: true});
   const rules = repeat(spec.rules, rulePart, t("新增規則"), blankRule);
   const scope = select(scopes.map(([value, label]) => [value, t(label)]), "common");
   const pasted = textBox("", {class: "code", placeholder: "DOMAIN-SUFFIX,example.com\nIP-CIDR,203.0.113.0/24"});
@@ -326,9 +335,26 @@ function rulesetEditor(spec = {rules: []}) {
         rules.add(lines.map(match => ({scope: scope.value, match})));
         pasted.value = "";
       }))));
+  const manual = div("stack", rules.node, batch);
+  const remote = div("stack",
+    field(t("規則集網址"), url, t("伺服器定時拉取並將規則寫入配置，客戶端只更新配置訂閱。")),
+    div("fields", field(t("Mihomo 規則集類型"), behavior),
+      field(t("刷新間隔（分鐘）"), interval, t("填 0 只手動刷新，或輸入至少 5 分鐘。"))));
+  function display() {
+    const importing = mode.value === "remote";
+    manual.hidden = importing;
+    remote.hidden = !importing;
+    url.required = importing;
+    url.disabled = !importing;
+    interval.disabled = !importing;
+  }
+  display();
+  mode.addEventListener("change", display);
   return {
-    node: div("panel", element("h2", {}, t("規則")), rules.node, batch),
-    value: () => ({rules: rules.values()}),
+    node: div("panel stack", element("h2", {}, t("規則")), field(t("規則集來源"), mode), remote, manual),
+    value: () => mode.value === "remote"
+      ? {url: url.value.trim(), behavior: behavior.value, refresh_minutes: Number(interval.value), rules: []}
+      : {rules: rules.values()},
   };
 }
 
@@ -463,6 +489,58 @@ function filename(kind, target) {
   return target === "mihomo" ? "mihomo.yaml" : kind === "profile" ? "surge.conf" : "surge.list";
 }
 
+const surgeSkipLabels = {
+  protocol: "Surge 匯出器沒有對應的協定",
+  external: "上游訂閱包含外部程式策略",
+  plugin: "使用了 Surge 匯出器無法轉換的 plugin",
+  dialer_proxy: "使用了上游代理鏈 dialer-proxy",
+  smux: "啟用了 smux.enabled",
+  transport: "network 傳輸方式無法轉換",
+  websocket: "WebSocket 選項無法轉換",
+  grpc: "gRPC 選項無法轉換",
+  xhttp: "XHTTP 選項無法轉換",
+  headers: "標頭的格式無法轉換",
+  uuid: "缺少 VMess UUID",
+  alter_id: "VMess alterId 格式有誤",
+  cipher: "VMess cipher 無法轉換",
+  password: "缺少密碼",
+  client_certificate: "使用了客戶端憑證或私鑰",
+  ech_config: "ECH 設定資料格式有誤",
+  ech_name: "ECH 缺少可查詢 HTTPS 記錄的網域",
+  ech_dns: "查詢 ECH 的 DNS HTTPS 記錄失敗",
+  ech_dns_alias: "ECH 的 DNS HTTPS 別名迴圈或鏈過長",
+  ech_dns_missing: "DNS HTTPS 記錄沒有提供 ECH 設定",
+  ech_reality: "Surge 無法同時使用 ECH 和 REALITY",
+  ech_tls: "ECH 需要啟用 TLS",
+  reality: "REALITY 選項無法轉換",
+  reality_verification: "REALITY 與憑證驗證選項衝突",
+  fingerprint: "伺服器憑證指紋格式有誤",
+  alpn: "ALPN 格式有誤",
+  hysteria2_options: "使用了無法轉換的 Hysteria 2 選項",
+  hysteria2_obfs: "Hysteria 2 混淆設定無法轉換",
+  hysteria2_bandwidth: "Hysteria 2 頻寬格式有誤",
+  server: "伺服器位址格式有誤",
+  fields: "節點欄位格式無法轉換",
+};
+
+function ruleConflictPanel(conflicts) {
+  if (!conflicts) return null;
+  if (!conflicts.count) return p(t("未發現可判定的規則覆蓋。"));
+  const relations = {
+    duplicate: "重複匹配，策略相同",
+    shadowed: "前面的規則覆蓋後面的規則",
+    partial: "前面的規則覆蓋部分較廣的匹配",
+  };
+  const rule = row => element("code", {},
+    `#${row.position} · ${row.source || t(row.source === null ? "原始設定" : "單條規則")} · ${row.rule}`);
+  return element("details", {class: "rule-conflicts"},
+    element("summary", {}, t("規則覆蓋與重複（{count}）", {count: conflicts.count})),
+    conflicts.count > conflicts.entries.length
+      ? p(t("顯示前 {count} 項。", {count: conflicts.entries.length})) : null,
+    element("ol", {}, conflicts.entries.map(entry =>
+      element("li", {}, element("strong", {}, t(relations[entry.relation])), rule(entry.earlier), rule(entry.later)))));
+}
+
 function exportsPanel(doc) {
   currentView = () => exportsPanel(doc);
   const path = "/documents/" + doc.id;
@@ -501,9 +579,17 @@ function exportsPanel(doc) {
       if (request !== requestNumber) return;
       const skipped = Object.entries(data.unsupported_protocols || {})
         .map(([protocol, count]) => `${protocol} (${count})`).join(" · ");
+      const reasons = Object.entries(data.unsupported_reasons || {}).flatMap(([protocol, entries]) =>
+        Object.entries(entries).map(([key, count]) =>
+          element("li", {}, `${protocol} (${count}) · ${t(surgeSkipLabels[key] || surgeSkipLabels.fields)}`)));
       body.replaceChildren(
-        data.nodes === null ? "" : p(t("輸出 {count} 個節點 · 略過 {skipped} 個不支援的節點", {count: data.nodes, skipped: data.unsupported})),
+        data.nodes === null ? "" : p(t("輸出 {count} 個節點 · 略過 {skipped} 個節點", {count: data.nodes, skipped: data.unsupported})),
         skipped ? p(t("略過的協定：{protocols}", {protocols: skipped})) : "",
+        reasons.length ? element("ul", {class: "preview-reasons"}, reasons) : "",
+        data.skipped_rules?.length ? div("stack", p(t("Surge 略過了無法可靠轉換的遠程規則。")),
+          element("ul", {class: "preview-reasons"}, data.skipped_rules.map(row =>
+            element("li", {}, `${row.ruleset} · ${row.type} (${row.count})`)))) : null,
+        ruleConflictPanel(data.rule_conflicts),
         element("pre", {}, data.text),
         div("toolbar", button(t("下載檔案"), () => {
           const url = URL.createObjectURL(new Blob([data.text], {type: "text/plain;charset=utf-8"}));

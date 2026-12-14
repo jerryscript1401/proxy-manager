@@ -174,6 +174,19 @@ class Profile(Model):
 class RuleSet(Model):
     name: Name
     rules: list[Rule] = Field(default_factory=list, max_length=2000)
+    url: str = Field(default="", max_length=4096)
+    behavior: Literal["classical", "domain", "ipcidr"] = "classical"
+    refresh_minutes: int = Field(default=60, ge=0, le=10080)
+
+    @model_validator(mode="after")
+    def check_ruleset(self):
+        if self.url:
+            source_url(self.url)
+            if self.rules:
+                raise ValueError("请选择规则集地址或手动规则")
+            if self.refresh_minutes and self.refresh_minutes < 5:
+                raise ValueError("自动刷新间隔最短为 5 分钟，填 0 可关闭")
+        return self
 
 
 MODELS = {"source": Source, "profile": Profile, "ruleset": RuleSet}
