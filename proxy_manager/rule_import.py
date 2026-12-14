@@ -1,4 +1,4 @@
-"""Materialize upstream Mihomo providers as policy-free inline rules."""
+"""Materialize upstream rule sets as policy-free inline rules."""
 
 import http.client
 import re
@@ -18,6 +18,7 @@ MIHOMO_TYPES = DESTINATION_IP_TYPES | {
 }
 LOGICAL_TYPES = {"AND", "OR", "NOT"}
 SURGE_TYPES = {"DOMAIN", "DOMAIN-SUFFIX", "DOMAIN-KEYWORD", "IP-CIDR", "IP-CIDR6", "GEOIP", "IP-ASN"}
+SURGE_IMPORT_TYPES = SURGE_TYPES | {"DEST-PORT", "SRC-PORT", "SRC-IP"}
 HOST_LABEL = re.compile(r"[a-z0-9_\-]{1,63}", re.IGNORECASE | re.ASCII)
 
 
@@ -28,7 +29,7 @@ def rule_lines(content):
     lines = [line.strip() for line in content.splitlines()
              if line.strip() and not line.lstrip().startswith(("#", "//", ";"))]
     if not lines:
-        return []
+        return [], False
     if re.match(r"(?:---(?:\s|$)|payload\s*:|\{)", lines[0]):
         try:
             if any(isinstance(token, (yaml.tokens.AnchorToken, yaml.tokens.AliasToken))
@@ -39,8 +40,8 @@ def rule_lines(content):
             raise ValueError("规则集 YAML 无法解析") from None
         if not isinstance(document, dict) or not isinstance(document.get("payload"), list):
             raise ValueError("规则集 YAML 必须包含 payload 列表")
-        return document["payload"]
-    return lines
+        return document["payload"], True
+    return lines, False
 
 
 def domain_rule(value):
@@ -123,8 +124,34 @@ def classical_rule(value, depth=0):
     return f"{kind},{operand}" + (",no-resolve" if extra else "")
 
 
-def parse_rule_provider(content, behavior):
-    lines = rule_lines(content)
+def cidr_rule(value):
+    network = cidr(value)
+    return f"{'IP-CIDR' if network.version == 4 else 'IP-CIDR6'},{network}"
+
+
+def surge_domain_rule(value):
+    suffix = value.startswith(".")
+    kind = "DOMAIN-SUFFIX" if suffix else "DOMAIN"
+    return classical_rule(f"{kind},{value[1:] if suffix else value}")
+
+
+def surge_text_rule(line):
+    kind, _, operand = line.partition(",")
+    kind = kind.strip().upper()
+    if kind not in SURGE_IMPORT_TYPES:
+        raise ValueError
+    if kind == "SRC-IP":
+        operand = str(ip_network(operand.strip(), strict=False))
+        kind = "SRC-IP-CIDR"
+    elif kind == "DEST-PORT":
+        kind = "DST-PORT"
+    match = classical_rule(f"{kind},{operand}")
+    if surge_match(match) is None:
+        raise ValueError
+    return match
+
+
+def parse_lines(lines, parser):
     if not lines:
         raise ValueError("规则集未包含可导入的规则")
     if len(lines) > MAX_IMPORTED_RULES:
@@ -134,17 +161,44 @@ def parse_rule_provider(content, behavior):
         try:
             if not isinstance(line, str) or len(line) > 1000 or any(ord(c) < 32 or ord(c) == 127 for c in line):
                 raise ValueError
-            if behavior == "classical":
-                rule = classical_rule(line.strip())
-            elif behavior == "domain":
-                rule = domain_rule(line.strip())
-            else:
-                network = cidr(line.strip())
-                rule = f"{'IP-CIDR' if network.version == 4 else 'IP-CIDR6'},{network}"
-            result.append(rule)
+            result.append(parser(line.strip()))
         except ValueError:
             raise ValueError(f"规则集第 {index} 项格式不受支持，请检查类型和内容") from None
     return result
+
+
+def parse_rule_provider(content, behavior):
+    lines, _ = rule_lines(content)
+    parser = {"classical": classical_rule, "domain": domain_rule, "ipcidr": cidr_rule}[behavior]
+    return parse_lines(lines, parser)
+
+
+def parse_ruleset(content, source_format):
+    lines, is_yaml = rule_lines(content)
+    first = lines[0] if lines and isinstance(lines[0], str) else ""
+    mihomo_parser = classical_rule if "," in first else cidr_rule if "/" in first else domain_rule
+    surge_parser = surge_text_rule if "," in first else surge_domain_rule
+    if source_format == "surge":
+        if is_yaml:
+            raise ValueError("Surge 规则集使用纯文本，请选择 Mihomo 或自动识别来导入 YAML")
+        return parse_lines(lines, surge_parser)
+    if is_yaml or source_format == "mihomo":
+        return parse_lines(lines, mihomo_parser)
+
+    try:
+        mihomo = parse_lines(lines, mihomo_parser)
+    except ValueError as mihomo_error:
+        try:
+            return parse_lines(lines, surge_parser)
+        except ValueError:
+            raise mihomo_error from None
+    try:
+        surge = parse_lines(lines, surge_parser)
+    except ValueError:
+        return mihomo
+    if mihomo != surge:
+        raise ValueError("规则集在 Mihomo 和 Surge 中的匹配含义不同，请选择上游标注的格式")
+    return mihomo
 
 
 def materialize_rules(spec):
@@ -152,7 +206,9 @@ def materialize_rules(spec):
         content = download(spec["url"], "proxy-manager/1.0")
     except (http.client.HTTPException, OSError, UnicodeError) as exc:
         raise ValueError("无法下载规则集，请检查地址、编码和服务器连通性") from exc
-    return parse_rule_provider(content, spec["behavior"])
+    if source_format := spec.get("import_format"):
+        return parse_ruleset(content, source_format)
+    return parse_rule_provider(content, spec.get("behavior", "classical"))
 
 
 def surge_match(match):

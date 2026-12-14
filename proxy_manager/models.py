@@ -176,6 +176,7 @@ class RuleSet(Model):
     rules: list[Rule] = Field(default_factory=list, max_length=2000)
     url: str = Field(default="", max_length=4096)
     behavior: Literal["classical", "domain", "ipcidr"] = "classical"
+    import_format: Literal["auto", "mihomo", "surge"] | None = None
     refresh_minutes: int = Field(default=60, ge=0, le=10080)
 
     @model_validator(mode="after")

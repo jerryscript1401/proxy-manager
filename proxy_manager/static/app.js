@@ -317,8 +317,9 @@ function repeat(list, factory, addedText, fallback, onChange = () => {}) {
 function rulesetEditor(spec = {rules: []}) {
   const mode = select([["manual", t("手動維護")], ["remote", t("從 URL 匯入")]], spec.url ? "remote" : "manual");
   const url = input(spec.url || "", {type: "url", placeholder: "https://raw.githubusercontent.com/…", maxLength: 4096});
-  const behavior = select([["classical", t("Classical（完整匹配規則）")], ["domain", t("Domain（域名清單）")],
-    ["ipcidr", t("IP-CIDR（網段清單）")]], spec.behavior || "classical");
+  const legacyMihomo = spec.url && !spec.import_format;
+  const format = select([["auto", t("自動辨識")], ["mihomo", "Mihomo"], ["surge", "Surge"]],
+    spec.import_format ?? (legacyMihomo ? "mihomo" : "auto"));
   const interval = input(spec.refresh_minutes ?? 60, {type: "number", min: 0, max: 10080, required: true});
   const rules = repeat(spec.rules, rulePart, t("新增規則"), blankRule);
   const scope = select(scopes.map(([value, label]) => [value, t(label)]), "common");
@@ -338,7 +339,7 @@ function rulesetEditor(spec = {rules: []}) {
   const manual = div("stack", rules.node, batch);
   const remote = div("stack",
     field(t("規則集網址"), url, t("伺服器定時拉取並將規則寫入配置，客戶端只更新配置訂閱。")),
-    div("fields", field(t("Mihomo 規則集類型"), behavior),
+    div("fields", field(t("匯入格式"), format),
       field(t("刷新間隔（分鐘）"), interval, t("填 0 只手動刷新，或輸入至少 5 分鐘。"))));
   function display() {
     const importing = mode.value === "remote";
@@ -346,15 +347,21 @@ function rulesetEditor(spec = {rules: []}) {
     remote.hidden = !importing;
     url.required = importing;
     url.disabled = !importing;
+    format.disabled = !importing;
     interval.disabled = !importing;
   }
   display();
   mode.addEventListener("change", display);
   return {
     node: div("panel stack", element("h2", {}, t("規則")), field(t("規則集來源"), mode), remote, manual),
-    value: () => mode.value === "remote"
-      ? {url: url.value.trim(), behavior: behavior.value, refresh_minutes: Number(interval.value), rules: []}
-      : {rules: rules.values()},
+    value: () => {
+      if (mode.value === "manual") return {rules: rules.values()};
+      const address = url.value.trim();
+      const parser = legacyMihomo && address === spec.url && format.value === "mihomo"
+        ? {behavior: spec.behavior ?? "classical"}
+        : {import_format: format.value};
+      return {url: address, ...parser, refresh_minutes: Number(interval.value), rules: []};
+    },
   };
 }
 
