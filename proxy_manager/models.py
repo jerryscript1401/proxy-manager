@@ -87,6 +87,7 @@ class Group(Model):
     member_groups: list[Name] = Field(default_factory=list, max_length=50)
     filters: NodeFilters = Field(default_factory=NodeFilters)
     direct: bool = True
+    reject: bool = False
     interval: int = Field(default=300, ge=30, le=86400)
 
     mihomo_provider: str = Field(default="", max_length=4096)

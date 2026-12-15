@@ -59,6 +59,23 @@ class Nodes(unittest.TestCase):
 
 
 class Profiles(unittest.TestCase):
+    def test_manual_policy_groups_can_use_builtins_without_proxy_nodes(self):
+        profile = Profile(name="Policies", groups=[
+            {"name": "禁止访问", "include_nodes": False, "direct": False, "reject": True},
+            {"name": "全球直连", "include_nodes": False},
+            {"name": "节点选择", "include_nodes": False, "member_groups": ["全球直连", "禁止访问"], "reject": True},
+        ])
+        surge = profile_file(profile, [], {}, "surge")
+        self.assertIn("禁止访问 = select, REJECT\n", surge)
+        self.assertIn("全球直连 = select, DIRECT\n", surge)
+        self.assertIn("节点选择 = select, 全球直连, 禁止访问, DIRECT, REJECT\n", surge)
+        mihomo = yaml.safe_load(profile_file(profile, [], {}, "mihomo"))
+        self.assertEqual({group["name"]: group["proxies"] for group in mihomo["proxy-groups"]}, {
+            "禁止访问": ["REJECT"],
+            "全球直连": ["DIRECT"],
+            "节点选择": ["全球直连", "禁止访问", "DIRECT", "REJECT"],
+        })
+
     def test_batch_renaming_and_nested_groups_in_both_exports(self):
         source_id = UUID(int=1)
         source = Source(name="Regional nodes", text=NODES, remove_flags=True, filters={"prefix": "[Lab] "},

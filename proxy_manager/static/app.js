@@ -425,6 +425,8 @@ function profileEditor(spec = {sources: [], groups: [], routes: [], fallback: "D
         field(t("外部策略更新間隔（秒）"), providerInterval)));
     const interval = input(group.interval, {type: "number", min: 30, max: 86400, required: true});
     const [directLabel, direct] = checkbox(t("加入 DIRECT"), group.direct);
+    const [rejectLabel, reject] = checkbox(t("加入 REJECT"), group.reject ?? false);
+    const builtinOptions = div("checklist", directLabel, rejectLabel);
     const [includeNodesLabel, includeNodes] = checkbox(t("直接加入上游節點"), group.include_nodes ?? true);
     const subset = checklist("限定上游（不選即使用全部已選訂閱）", sourceDocs, group.sources);
     const filters = filtersPart(group.filters, false);
@@ -447,17 +449,17 @@ function profileEditor(spec = {sources: [], groups: [], routes: [], fallback: "D
       memberPicker.replaceChildren(memberGroups.node);
     }
     const healthCheck = field(t("測速間隔（秒）"), interval);
-    const display = () => { healthCheck.hidden = mode.value === "select"; directLabel.hidden = !healthCheck.hidden; };
+    const display = () => { healthCheck.hidden = mode.value === "select"; builtinOptions.hidden = !healthCheck.hidden; };
     display();
     mode.addEventListener("change", display);
     name.addEventListener("input", updatePolicies);
     return {
       key: group.key, name, updateMemberChoices,
       node: div("stack", div("fields", field(t("策略組名稱"), name), field(t("選擇方式"), mode), healthCheck),
-        memberPicker, includeNodesLabel, nodeOptions, directLabel, externals),
+        memberPicker, includeNodesLabel, nodeOptions, builtinOptions, externals),
       value: () => ({name: name.value.trim(), mode: mode.value, sources: subset.values(),
         include_nodes: includeNodes.checked, member_groups: memberGroups.values().map(key => groupNames.get(key)),
-        direct: direct.checked, interval: Number(interval.value), filters: filters.value(),
+        direct: direct.checked, reject: reject.checked, interval: Number(interval.value), filters: filters.value(),
         mihomo_provider: mihomoProvider.value.trim(), surge_policy_path: surgePath.value.trim(), provider_interval: Number(providerInterval.value)}),
     };
   }, t("新增策略組"), () => ({key: String(nextGroupKey++), name: "", mode: "select", sources: [],

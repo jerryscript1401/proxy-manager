@@ -107,6 +107,7 @@ const messages = {
   "故障轉移": ["故障转移", "Failover"],
   "負載平衡": ["负载均衡", "Load balance"],
   "加入 DIRECT": ["加入 DIRECT", "Include DIRECT"],
+  "加入 REJECT": ["加入 REJECT", "Include REJECT"],
   "限定上游（不選即使用全部已選訂閱）": ["限定上游（留空则使用全部已选订阅）", "Restrict upstreams (leave empty to use all selected subscriptions)"],
   "加入子策略組": ["加入子策略组", "Include other policy groups"],
   "直接加入上游節點": ["直接加入上游节点", "Include upstream nodes directly"],

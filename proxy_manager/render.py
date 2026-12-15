@@ -128,9 +128,14 @@ def profile_file(profile: Profile, nodes, rulesets, target, *, snapshots=None, r
                     for source_id, original in item["origins"]
                 )
             )
-        # The exported profile remains importable when a group has no matching proxies.
+        if group.mode == "select":
+            if group.direct:
+                members.append("DIRECT")
+            if group.reject:
+                members.append("REJECT")
+        # The exported profile remains importable when a group has no members.
         external = group.surge_policy_path if target == "surge" else group.mihomo_provider
-        if (not members and not external) or (group.direct and group.mode == "select"):
+        if not members and not external:
             members.append("DIRECT")
         groups.append((group, members))
     rules = []
