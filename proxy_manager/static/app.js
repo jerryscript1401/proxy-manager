@@ -635,7 +635,11 @@ function exportsPanel(doc) {
     doc.share ? button(t("撤銷連結"), shareAction("disable"), "danger") : null));
   if (doc.share) {
     for (const [target, label] of targets) {
-      const link = location.origin + `/s/${doc.share}/${filename(doc.kind, target)}`;
+      const addressUrl = new URL(`/s/${doc.share}/${filename(doc.kind, target)}`, location.origin);
+      if (doc.kind === "profile" && target === "surge") {
+        addressUrl.searchParams.set("managed", location.origin);
+      }
+      const link = addressUrl.href;
       const address = input(link, {readOnly: true});
       sharing.append(div("stack", field(label, address), div("toolbar", button(t("複製 {client}", {client: label}), async () => {
         try { await navigator.clipboard.writeText(link); report(t("已複製連結")); }

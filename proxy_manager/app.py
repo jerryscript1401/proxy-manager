@@ -19,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from itsdangerous import BadData, URLSafeTimedSerializer
 from pydantic import ValidationError
 
-from .fetch import download
+from .fetch import download, source_url
 from .models import Kind, MODELS, Profile, RuleSet, Target
 from .nodes import parse_nodes
 from .render import MAX_NODES, node_file, profile_file, rules_file, select_nodes
@@ -260,12 +260,21 @@ def create_app(store=None, password=None, session_key=None, secure_cookie=None, 
         }
 
     @app.get("/s/{token}/{filename}")
-    def public_export(token: UUID, filename: str):
+    def public_export(request: Request, token: UUID, filename: str):
         row, related = store.export(share=token)
         if not row or filename not in EXTENSIONS[row["kind"]].values():
             raise HTTPException(404, "链接无效或已撤销")
         target = filename.split(".")[0]
         body, _ = generate(row, related, target)
+        managed_origin = request.query_params.get("managed")
+        if row["kind"] == "profile" and target == "surge" and managed_origin is not None:
+            origin = source_url(managed_origin)
+            if (origin.path or origin.query or "\\" in managed_origin
+                    or not (managed_origin.isascii() and managed_origin.isprintable())):
+                raise ValueError("托管配置地址必须是 HTTP(S) 站点地址")
+            address = request.url_for("public_export", token=token, filename=filename)
+            address = address.replace(scheme=origin.scheme, netloc=origin.netloc).include_query_params(managed=origin.geturl())
+            body = f"#!MANAGED-CONFIG {address} interval=3600 strict=false\n\n{body}"
         return PlainTextResponse(body, media_type="application/yaml" if target == "mihomo" else "text/plain")
 
     return app

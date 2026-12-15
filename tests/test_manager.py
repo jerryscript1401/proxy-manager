@@ -3,6 +3,7 @@ import io
 import os
 import unittest
 from unittest.mock import Mock, patch
+from urllib.parse import urlencode
 from uuid import UUID
 
 import yaml
@@ -264,6 +265,14 @@ class Integration(unittest.TestCase):
         token = client.request(path + "/share/rotate", method="PUT")["share"]
         self.assertEqual(anonymous.request(f"/s/{token}/mihomo.yaml"), mihomo["text"])
         self.assertEqual(anonymous.request(f"/s/{token}/surge.conf"), surge["text"])
+        for origin in (anonymous.base, "https://proxy.example.test:8443"):
+            managed = f"/s/{token}/surge.conf?" + urlencode({"managed": origin})
+            self.assertEqual(
+                anonymous.request(managed),
+                f"#!MANAGED-CONFIG {origin}{managed} interval=3600 strict=false\n\n" + surge["text"],
+            )
+        bad_origin = urlencode({"managed": "https://proxy.example.test/path"})
+        anonymous.request(f"/s/{token}/surge.conf?{bad_origin}", 422)
         client.request(path + "/share/rotate", method="PUT")
         anonymous.request(f"/s/{token}/surge.conf", 404)
         current = client.request(path + "/share/rotate", method="PUT")["share"]
