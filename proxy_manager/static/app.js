@@ -240,6 +240,20 @@ function sourceEditor(spec = {name: "", url: "", text: "", refresh_minutes: 60, 
     div("fields", field(t("刷新間隔（分鐘）"), interval, t("至少 5 分鐘，填 0 關閉自動刷新。")), field("User-Agent", agentMode)), custom);
   const pasted = field(t("節點內容"), text);
   const filters = filtersPart(spec.filters, true);
+  const [flagLabel, removeFlags] = checkbox(t("移除國家或地區旗幟"), spec.remove_flags ?? false);
+  const replacements = repeat(spec.name_replacements ?? [], rule => {
+    const pattern = input(rule.pattern, {required: true, maxLength: 300, placeholder: "^(香港.*)$", spellcheck: false});
+    const replacement = input(rule.replacement, {maxLength: 300, placeholder: "🇭🇰 $1", spellcheck: false});
+    return {
+      node: div("fields", field(t("正規表達式"), pattern), field(t("替換文字"), replacement)),
+      value: () => ({pattern: pattern.value, replacement: replacement.value}),
+    };
+  }, t("新增替換規則"), () => ({pattern: "", replacement: ""}));
+  const rename = element("details", {open: removeFlags.checked || Boolean(spec.name_replacements?.length)},
+    element("summary", {}, t("批次重新命名")),
+    div("stack", flagLabel, p(t("本操作仅将Emoji旗帜进行替换以便于显示,不包含任何政治意味")),
+      p(t("先移除旗幟，再由上至下套用替換。替換文字可填入 Emoji，並用 $1 引用第一個捕獲組。")),
+      replacements.node));
   const update = () => {
     remote.hidden = url.disabled = mode.value !== "url";
     pasted.hidden = text.disabled = mode.value !== "text";
@@ -250,9 +264,10 @@ function sourceEditor(spec = {name: "", url: "", text: "", refresh_minutes: 60, 
   mode.addEventListener("change", update);
   update();
   return {
-    node: div("panel", field(t("來源"), mode), remote, pasted, filters.node),
+    node: div("panel", field(t("來源"), mode), remote, pasted, filters.node, rename),
     value: () => ({url: url.disabled ? "" : url.value.trim(), text: text.disabled ? "" : text.value,
-      refresh_minutes: Number(interval.value), user_agent: agentMode.value === "custom" ? agent.value : agentMode.value, filters: filters.value()}),
+      refresh_minutes: Number(interval.value), user_agent: agentMode.value === "custom" ? agent.value : agentMode.value,
+      filters: filters.value(), remove_flags: removeFlags.checked, name_replacements: replacements.values()}),
   };
 }
 
@@ -371,9 +386,20 @@ function profileEditor(spec = {sources: [], groups: [], routes: [], fallback: "D
   const sources = checklist("上游訂閱", sourceDocs, spec.sources);
   const [sortLabel, sort] = checkbox(t("按節點名稱排序"), spec.sort);
   const fallback = select([], "");
-  const policyOptions = () => strings(["DIRECT", "REJECT", ...groups.values().map(group => group.name).filter(Boolean)]);
+  let nextGroupKey = spec.groups.length;
+  const groupNames = new Map(spec.groups.map((group, index) => [String(index), group.name]));
+  const initialKeys = new Map([...groupNames].map(([key, name]) => [name, key]));
+  const policyOptions = () => strings(["DIRECT", "REJECT", ...groups.parts().map(group => group.name.value.trim()).filter(Boolean)]);
   let routes;
   function updatePolicies() {
+    const groupParts = groups.parts();
+    const groupChoices = groupParts.flatMap(({key, name}) => {
+      const label = name.value.trim();
+      if (!label) return [];
+      groupNames.set(key, label);
+      return [{id: key, spec: {name: label}}];
+    });
+    for (const group of groupParts) group.updateMemberChoices(groupChoices);
     const options = policyOptions();
     for (const control of [fallback, ...(routes ? routes.parts().map(route => route.policy) : [])]) {
       const old = control.value;
@@ -383,7 +409,7 @@ function profileEditor(spec = {sources: [], groups: [], routes: [], fallback: "D
       control.value = old || "DIRECT";
     }
   }
-  const groups = repeat(spec.groups, group => {
+  const groups = repeat(spec.groups.map((group, index) => ({...group, key: String(index)})), group => {
     const name = input(group.name, {maxLength: 100, required: true});
     const modes = [["select", t("手動選擇")], ["url-test", t("自動測速")], ["load-balance", t("負載平衡")]];
     if (group.mode === "fallback") modes.push(["fallback", t("故障轉移")]);
@@ -399,20 +425,43 @@ function profileEditor(spec = {sources: [], groups: [], routes: [], fallback: "D
         field(t("外部策略更新間隔（秒）"), providerInterval)));
     const interval = input(group.interval, {type: "number", min: 30, max: 86400, required: true});
     const [directLabel, direct] = checkbox(t("加入 DIRECT"), group.direct);
+    const [includeNodesLabel, includeNodes] = checkbox(t("直接加入上游節點"), group.include_nodes ?? true);
     const subset = checklist("限定上游（不選即使用全部已選訂閱）", sourceDocs, group.sources);
     const filters = filtersPart(group.filters, false);
+    const nodeOptions = div("stack", subset.node, filters.node);
+    const updateNodeOptions = () => { nodeOptions.hidden = !includeNodes.checked; };
+    updateNodeOptions();
+    includeNodes.addEventListener("change", updateNodeOptions);
+    const memberPicker = div("stack");
+    const initialMembers = (group.member_groups ?? []).map(name => initialKeys.get(name));
+    let memberGroups;
+    function updateMemberChoices(allChoices) {
+      const selected = memberGroups?.values() ?? initialMembers;
+      const choices = allChoices.filter(choice => choice.id !== group.key);
+      for (const key of selected) {
+        if (!choices.some(choice => choice.id === key)) {
+          choices.push({id: key, spec: {name: groupNames.get(key) + t("（已移除）")}});
+        }
+      }
+      memberGroups = checklist(t("加入子策略組"), choices, selected);
+      memberPicker.replaceChildren(memberGroups.node);
+    }
     const healthCheck = field(t("測速間隔（秒）"), interval);
     const display = () => { healthCheck.hidden = mode.value === "select"; directLabel.hidden = !healthCheck.hidden; };
     display();
     mode.addEventListener("change", display);
     name.addEventListener("input", updatePolicies);
     return {
-      node: div("stack", div("fields", field(t("策略組名稱"), name), field(t("選擇方式"), mode), healthCheck), directLabel, subset.node, filters.node, externals),
+      key: group.key, name, updateMemberChoices,
+      node: div("stack", div("fields", field(t("策略組名稱"), name), field(t("選擇方式"), mode), healthCheck),
+        memberPicker, includeNodesLabel, nodeOptions, directLabel, externals),
       value: () => ({name: name.value.trim(), mode: mode.value, sources: subset.values(),
+        include_nodes: includeNodes.checked, member_groups: memberGroups.values().map(key => groupNames.get(key)),
         direct: direct.checked, interval: Number(interval.value), filters: filters.value(),
         mihomo_provider: mihomoProvider.value.trim(), surge_policy_path: surgePath.value.trim(), provider_interval: Number(providerInterval.value)}),
     };
-  }, t("新增策略組"), () => ({name: "", mode: "select", sources: [], direct: true, interval: 300, filters: blankFilters()}), () => {
+  }, t("新增策略組"), () => ({key: String(nextGroupKey++), name: "", mode: "select", sources: [],
+    direct: true, interval: 300, filters: blankFilters()}), () => {
     if (routes) updatePolicies();
   });
   routes = repeat(spec.routes, route => {

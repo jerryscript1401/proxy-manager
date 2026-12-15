@@ -10,7 +10,7 @@ import yaml
 from proxy_manager.fetch import connect_public, download
 from proxy_manager.models import Profile, Source
 from proxy_manager.nodes import parse_nodes, to_surge
-from proxy_manager.render import profile_file
+from proxy_manager.render import node_file, profile_file, select_nodes
 from proxy_manager.store import Store
 from support import Client
 
@@ -59,6 +59,51 @@ class Nodes(unittest.TestCase):
 
 
 class Profiles(unittest.TestCase):
+    def test_batch_renaming_and_nested_groups_in_both_exports(self):
+        source_id = UUID(int=1)
+        source = Source(name="Regional nodes", text=NODES, remove_flags=True, filters={"prefix": "[Lab] "},
+                        name_replacements=[{"pattern": r"^香港 (\d+)$", "replacement": "HK-$1"},
+                                           {"pattern": r"^HK-(\d+)$", "replacement": "🇭🇰 RENAMED-$1"}])
+        upstream = {"id": source_id, "spec": source.model_dump(mode="json"), "nodes": parse_nodes(
+            NODES.replace("香港 1", "🇨🇳 香港 1")
+        )}
+        profile = Profile(
+            name="Regional traffic", sources=[source_id], fallback="节点选择",
+            groups=[
+                {"name": "节点选择", "include_nodes": False, "member_groups": ["手动切换", "香港节点"], "direct": False},
+                {"name": "香港节点", "mode": "url-test", "filters": {"include": ["*香港 1"]}},
+                {"name": "手动切换", "member_groups": ["香港节点"], "filters": {"include": ["*日本*"]}, "direct": False},
+            ],
+        )
+        renamed = "_Lab_ 🇭🇰 RENAMED-1"
+        for target in ("surge", "mihomo"):
+            with self.subTest(target=target):
+                nodes, _, _ = select_nodes([upstream], target)
+                self.assertIn(renamed, node_file(nodes, target))
+                self.assertFalse(any("🇨🇳" in node["name"] for node in nodes))
+                output = profile_file(profile, nodes, {}, target)
+                if target == "surge":
+                    self.assertIn("节点选择 = select, 手动切换, 香港节点\n", output)
+                    self.assertIn(f"香港节点 = url-test, {renamed}, interval=300", output)
+                    self.assertIn("手动切换 = select, 香港节点, _Lab_ 日本 1", output)
+                else:
+                    groups = {group["name"]: group["proxies"] for group in yaml.safe_load(output)["proxy-groups"]}
+                    self.assertEqual(groups["节点选择"], ["手动切换", "香港节点"])
+                    self.assertEqual(groups["香港节点"], [renamed])
+                    self.assertEqual(groups["手动切换"], ["香港节点", "_Lab_ 日本 1"])
+
+    def test_validates_nested_group_references_and_rename_patterns(self):
+        for members, error in ((["A"], "循环引用"), (["Missing"], "不存在"),
+                               (["B", "B"], "重复"), (["B"], "循环引用")):
+            with self.subTest(members=members), self.assertRaisesRegex(ValueError, error):
+                Profile(name="Invalid", groups=[{"name": "A", "member_groups": members},
+                                               {"name": "B", "member_groups": ["A"]}])
+        for pattern, replacement, error in (("[", "", "正则表达式无效"), ("(HK)", "$2", "不存在的捕获组")):
+            with self.subTest(pattern=pattern), self.assertRaisesRegex(ValueError, error):
+                Source(name="Invalid", text=NODES, name_replacements=[
+                    {"pattern": pattern, "replacement": replacement},
+                ])
+
     def test_native_external_providers_and_raw_sections(self):
         profile = Profile.model_validate({
             "name": "Providers",
