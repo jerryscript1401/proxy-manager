@@ -54,7 +54,7 @@ class Store:
 
         def input_signature(data):
             if kind == "ruleset":
-                return data.get("url", ""), data.get("behavior", "classical")
+                return data.get("url", ""), data.get("import_format") or data.get("behavior", "classical")
             return data["url"], data["text"], data["user_agent"] or "proxy-manager/1.0"
 
         snapshot = None

@@ -6,7 +6,7 @@ import yaml
 
 from proxy_manager.models import RuleSet
 from proxy_manager.rule_conflicts import find_rule_conflicts
-from proxy_manager.rule_import import parse_rule_provider, surge_match
+from proxy_manager.rule_import import parse_rule_provider, parse_ruleset, surge_match
 from proxy_manager.store import Store
 from support import Client
 
@@ -20,6 +20,35 @@ CLASSICAL = """payload:
 
 
 class RuleProviders(unittest.TestCase):
+    def test_import_by_client_format(self):
+        google = "payload:\n  - google-ohttp-relay-safebrowsing.fastly-edge.com\n  - +.google.com\n"
+        for source_format in ("auto", "mihomo"):
+            with self.subTest(source_format=source_format):
+                self.assertEqual(parse_ruleset(google, source_format), [
+                    "DOMAIN,google-ohttp-relay-safebrowsing.fastly-edge.com", "DOMAIN-SUFFIX,google.com",
+                ])
+                self.assertEqual(parse_ruleset(CLASSICAL, source_format), parse_rule_provider(CLASSICAL, "classical"))
+                self.assertEqual(parse_ruleset("payload: [2001:db8::/32]", source_format), ["IP-CIDR6,2001:db8::/32"])
+        with self.assertRaisesRegex(ValueError, "Surge 规则集使用纯文本"):
+            parse_ruleset(google, "surge")
+        ports = "// Surge\nDEST-PORT,443\nIP-CIDR,203.0.113.0/24,no-resolve\n"
+        for source_format in ("auto", "surge"):
+            with self.subTest(source_format=source_format):
+                rules = parse_ruleset(ports, source_format)
+                self.assertEqual(rules, ["DST-PORT,443", "IP-CIDR,203.0.113.0/24,no-resolve"])
+                self.assertEqual([surge_match(rule) for rule in rules], ports.splitlines()[1:])
+
+    def test_plain_text_domain_suffix_requires_explicit_format_when_ambiguous(self):
+        domains = "chat.example.net\n.example.org\n"
+        self.assertEqual(parse_ruleset(domains, "surge"), ["DOMAIN,chat.example.net", "DOMAIN-SUFFIX,example.org"])
+        self.assertEqual(parse_ruleset(domains, "mihomo"), [
+            "DOMAIN,chat.example.net", r"DOMAIN-REGEX,(?i)^(?:[^.]+\.)+example\.org$",
+        ])
+        with self.assertRaisesRegex(ValueError, "匹配含义不同"):
+            parse_ruleset(domains, "auto")
+        with self.assertRaisesRegex(ValueError, "第 2 项"):
+            parse_ruleset("DOMAIN,x.example\nDOMAIN,y.example,DIRECT\n", "surge")
+
     def test_formats_and_surges_supported_subset(self):
         rules = parse_rule_provider(CLASSICAL, "classical")
         self.assertEqual(rules[1], "IP-CIDR,203.0.113.0/24,no-resolve")
