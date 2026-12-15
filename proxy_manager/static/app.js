@@ -241,6 +241,18 @@ function sourceEditor(spec = {name: "", url: "", text: "", refresh_minutes: 60, 
   const pasted = field(t("節點內容"), text);
   const filters = filtersPart(spec.filters, true);
   const [flagLabel, removeFlags] = checkbox(t("移除國家或地區旗幟"), spec.remove_flags ?? false);
+  const [addFlagLabel, addFlags] = checkbox(t("自動加入國家或地區旗幟"), spec.add_flags ?? false);
+  const flagOverrides = repeat(spec.flag_overrides ?? [], rule => {
+    const pattern = input(rule.pattern, {required: true, maxLength: 300, placeholder: "*香港*", spellcheck: false});
+    const region = input(rule.region, {required: true, maxLength: 2, placeholder: "HK", spellcheck: false});
+    return {
+      node: div("fields", field(t("名稱萬用字元"), pattern), field(t("兩位國家或地區代碼"), region)),
+      value: () => ({pattern: pattern.value, region: region.value.trim().toUpperCase()}),
+    };
+  }, t("新增旗幟對應"), () => ({pattern: "", region: ""}));
+  const customFlags = element("details", {open: Boolean(spec.flag_overrides?.length)},
+    element("summary", {}, t("自訂旗幟對應")),
+    div("stack", p(t("可用 * 和 ? 匹配去除旗幟後的原名。自訂對應由上至下比對，優先於自動辨識。")), flagOverrides.node));
   const replacements = repeat(spec.name_replacements ?? [], rule => {
     const pattern = input(rule.pattern, {required: true, maxLength: 300, placeholder: "^(香港.*)$", spellcheck: false});
     const replacement = input(rule.replacement, {maxLength: 300, placeholder: "🇭🇰 $1", spellcheck: false});
@@ -249,9 +261,10 @@ function sourceEditor(spec = {name: "", url: "", text: "", refresh_minutes: 60, 
       value: () => ({pattern: pattern.value, replacement: replacement.value}),
     };
   }, t("新增替換規則"), () => ({pattern: "", replacement: ""}));
-  const rename = element("details", {open: removeFlags.checked || Boolean(spec.name_replacements?.length)},
+  const rename = element("details", {open: removeFlags.checked || addFlags.checked || Boolean(spec.name_replacements?.length)},
     element("summary", {}, t("批次重新命名")),
-    div("stack", flagLabel, p(t("本操作仅将Emoji旗帜进行替换以便于显示,不包含任何政治意味")),
+    div("stack", div("checklist", flagLabel, addFlagLabel), p(t("本操作仅将Emoji旗帜进行替换以便于显示,不包含任何政治意味")),
+      customFlags,
       p(t("先移除旗幟，再由上至下套用替換。替換文字可填入 Emoji，並用 $1 引用第一個捕獲組。")),
       replacements.node));
   const update = () => {
@@ -267,7 +280,8 @@ function sourceEditor(spec = {name: "", url: "", text: "", refresh_minutes: 60, 
     node: div("panel", field(t("來源"), mode), remote, pasted, filters.node, rename),
     value: () => ({url: url.disabled ? "" : url.value.trim(), text: text.disabled ? "" : text.value,
       refresh_minutes: Number(interval.value), user_agent: agentMode.value === "custom" ? agent.value : agentMode.value,
-      filters: filters.value(), remove_flags: removeFlags.checked, name_replacements: replacements.values()}),
+      filters: filters.value(), remove_flags: removeFlags.checked, add_flags: addFlags.checked,
+      flag_overrides: flagOverrides.values(), name_replacements: replacements.values()}),
   };
 }
 

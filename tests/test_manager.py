@@ -11,6 +11,7 @@ from proxy_manager.fetch import connect_public, download
 from proxy_manager.models import Profile, Source
 from proxy_manager.nodes import parse_nodes, to_surge
 from proxy_manager.render import node_file, profile_file, select_nodes
+from proxy_manager.rename import renamed_node
 from proxy_manager.store import Store
 from support import Client
 
@@ -59,6 +60,35 @@ class Nodes(unittest.TestCase):
 
 
 class Profiles(unittest.TestCase):
+    def test_replace_node_flags_using_country_names_codes_and_overrides(self):
+        source = Source(name="Nodes", text=NODES, remove_flags=True, add_flags=True, flag_overrides=[
+            {"pattern": "SPECIAL-?", "region": "nz"},
+            {"pattern": "special-*", "region": "GB"},
+        ])
+        pairs = {
+            "🇨🇳 HK01": "🇭🇰 HK01",
+            "🇭🇰 臺灣 02": "🇹🇼 臺灣 02",
+            "SGP-02": "🇸🇬 SGP-02",
+            "us-01": "🇺🇸 us-01",
+            "英国🇭🇰 07": "🇬🇧 英国 07",
+            "罗马尼亚": "🇷🇴 罗马尼亚",
+            "CL 01": "🇨🇱 CL 01",
+            "Frankfurt": "🇩🇪 Frankfurt",
+            "HND01": "🇭🇳 HND01",
+            "🇭🇰 special-7": "🇳🇿 special-7",
+            "special-12": "🇬🇧 special-12",
+            "Relay-7 🇹🇼": "🇹🇼 Relay-7",
+            "Relay-8 🇯🇵🇰🇷": "Relay-8",
+            "Premium in service": "Premium in service",
+        }
+        for original, expected in pairs.items():
+            with self.subTest(original=original):
+                self.assertEqual(renamed_node(original, source, []), expected)
+        keep_flags = source.model_copy(update={"remove_flags": False})
+        self.assertEqual(renamed_node("🇯🇵 HK01", keep_flags, []), "🇯🇵 HK01")
+        with self.assertRaisesRegex(ValueError, "两位国家或地区代码"):
+            Source(name="Nodes", text=NODES, flag_overrides=[{"pattern": "*HK*", "region": "ZZ"}])
+
     def test_manual_policy_groups_can_use_builtins_without_proxy_nodes(self):
         profile = Profile(name="Policies", groups=[
             {"name": "禁止访问", "include_nodes": False, "direct": False, "reject": True},

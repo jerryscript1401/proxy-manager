@@ -5,6 +5,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
 from .fetch import source_url
+from .flags import flag_codes
 from .raw import raw_policies
 from .rename import CAPTURE, rename_pattern
 
@@ -54,6 +55,24 @@ class NameReplacement(Model):
         return self
 
 
+class FlagOverride(Model):
+    pattern: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]
+    region: str
+
+    @field_validator("pattern")
+    @classmethod
+    def validate_pattern(cls, value):
+        return line_safe(value)
+
+    @field_validator("region")
+    @classmethod
+    def validate_region(cls, value):
+        code = value.strip().upper()
+        if code not in flag_codes():
+            raise ValueError("请输入有效的两位国家或地区代码")
+        return code
+
+
 class Source(Model):
     name: Name
     url: str = Field(default="", max_length=4096)
@@ -62,6 +81,8 @@ class Source(Model):
     refresh_minutes: int = Field(default=60, ge=0, le=10080)
     filters: NodeFilters = Field(default_factory=NodeFilters)
     remove_flags: bool = False
+    add_flags: bool = False
+    flag_overrides: list[FlagOverride] = Field(default_factory=list, max_length=50)
     name_replacements: list[NameReplacement] = Field(default_factory=list, max_length=20)
 
     @model_validator(mode="after")

@@ -3,10 +3,9 @@ from functools import lru_cache
 
 import re2
 
+from .flags import FLAG_EMOJI, detect_region, region_flag
+
 MAX_RENAMED_LENGTH = 300
-FLAG_EMOJI = re.compile(
-    r"[\U0001F1E6-\U0001F1FF]{2}|\U0001F3F4[\U000E0020-\U000E007E]+\U000E007F"
-)
 CAPTURE = re.compile(r"\$(\$|[0-9]{1,2})")
 
 
@@ -29,6 +28,7 @@ def replacement_text(template, match):
 
 
 def renamed_node(name, source, replacements):
+    original = name
     if source.remove_flags:
         name = FLAG_EMOJI.sub("", name).strip()
     for pattern, replacement in replacements:
@@ -36,4 +36,12 @@ def renamed_node(name, source, replacements):
             lambda match: replacement_text(replacement, match),
             name[:MAX_RENAMED_LENGTH],
         )[:MAX_RENAMED_LENGTH]
-    return source.filters.prefix + name + source.filters.suffix
+    display_name = source.filters.prefix + name + source.filters.suffix
+    if source.add_flags and not FLAG_EMOJI.search(display_name):
+        region = detect_region(FLAG_EMOJI.sub("", original).strip(), source.flag_overrides)
+        if region:
+            return f"{region_flag(region)} {display_name}"
+        existing_flags = set(FLAG_EMOJI.findall(original))
+        if len(existing_flags) == 1:
+            return f"{existing_flags.pop()} {display_name}"
+    return display_name
