@@ -385,7 +385,9 @@ function profileEditor(spec = {sources: [], groups: [], routes: [], fallback: "D
   }
   const groups = repeat(spec.groups, group => {
     const name = input(group.name, {maxLength: 100, required: true});
-    const mode = select([["select", t("手動選擇")], ["url-test", t("自動測速")], ["fallback", t("故障轉移")], ["load-balance", t("負載平衡")]], group.mode);
+    const modes = [["select", t("手動選擇")], ["url-test", t("自動測速")], ["load-balance", t("負載平衡")]];
+    if (group.mode === "fallback") modes.push(["fallback", t("故障轉移")]);
+    const mode = select(modes, group.mode);
     const mihomoProvider = input(group.mihomo_provider || "", {type: "url", maxLength: 4096, placeholder: "https://raw.githubusercontent.com/…"});
     const surgePath = input(group.surge_policy_path || "", {type: "url", maxLength: 4096, placeholder: "https://raw.githubusercontent.com/…"});
     const providerInterval = input(group.provider_interval ?? 3600, {type: "number", min: 60, max: 604800, required: true});
