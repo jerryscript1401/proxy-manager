@@ -25,6 +25,8 @@ class Client:
             content = response.read().decode()
             if response.status != status:
                 raise AssertionError(f"{method} {path.split('?')[0]} returned {response.status}, wanted {status}: {content[:250]}")
+            if response.status == 204:
+                return content
             return json.loads(content) if "application/json" in response.headers.get("Content-Type", "") else content
 
     def wait(self):
