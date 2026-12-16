@@ -48,6 +48,12 @@ for (const control of document.querySelectorAll(".language-select")) {
   });
 }
 translatePage();
+void api("/version").then(({version}) => {
+  for (const label of document.querySelectorAll("[data-version]")) {
+    label.textContent = version;
+    label.hidden = false;
+  }
+}).catch(() => {});
 
 function element(tag, attributes = {}, ...children) {
   const node = document.createElement(tag);

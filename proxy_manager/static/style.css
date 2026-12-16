@@ -41,6 +41,7 @@ input[type="checkbox"] { accent-color: var(--accent); width: 1rem; height: 1rem;
 #workspace { min-height: 100dvh; display: grid; grid-template-columns: 14rem minmax(0, 1fr); }
 aside { background: #172d28; color: #f3fbf4; padding: 1.65rem 1rem; display: flex; flex-direction: column; gap: 2rem; }
 .brand { display: flex; align-items: center; gap: .65rem; letter-spacing: -.02em; font-size: 1.11rem; font-weight: 700; }
+.brand [data-version] { display: block; color: #c5eacc; font-size: .75rem; font-weight: 400; }
 .brand-mark {
   display: inline-grid; place-items: center; width: 2.1rem; height: 2.1rem; flex: 0 0 2.1rem;
   border-radius: .62rem; background: #c5eacc; color: #143e34; font-weight: 800; font-size: .83rem;

@@ -70,7 +70,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
-      contents: read
+      contents: write
       packages: write
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -84,20 +84,46 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - id: tags
-        name: Select GHCR tag
+        name: Select image and source version tags
         run: |
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          version=$(cat proxy_manager/VERSION)
           case "$GITHUB_REF" in
-            refs/heads/main) tag=latest ;;
-            refs/heads/testing) tag=testing ;;
+            refs/heads/main) tag=latest; pattern='^v1\.[0-9]+$' ;;
+            refs/heads/testing) tag=testing; pattern='^v1\.[0-9]+\.[0-9]+-testing$' ;;
             *) exit 1 ;;
           esac
-          echo "tag=$image:$tag" >> "$GITHUB_OUTPUT"
+          if ! [[ "$version" =~ $pattern ]]; then
+            echo "Invalid version $version for $GITHUB_REF" >&2
+            exit 1
+          fi
+          existing=$(git ls-remote origin "refs/tags/$version" "refs/tags/$version^{}")
+          if [[ -n "$existing" ]]; then
+            tagged=$(awk 'END { print $1 }' <<< "$existing")
+            if [[ "$tagged" != "$GITHUB_SHA" ]]; then
+              echo "Version $version already belongs to another commit. Update proxy_manager/VERSION." >&2
+              exit 1
+            fi
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tags=$image:$version,$image:$tag" >> "$GITHUB_OUTPUT"
       - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
           platforms: linux/amd64,linux/arm64
           outputs: type=image,push=true,oci-mediatypes=true
-          tags: ${{ steps.tags.outputs.tag }}
-          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-          annotations: index:org.opencontainers.image.revision=${{ github.sha }}
+          tags: ${{ steps.tags.outputs.tags }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ steps.tags.outputs.version }}
+          annotations: |
+            index:org.opencontainers.image.revision=${{ github.sha }}
+            index:org.opencontainers.image.version=${{ steps.tags.outputs.version }}
+      - name: Tag verified source
+        env:
+          VERSION: ${{ steps.tags.outputs.version }}
+        run: |
+          existing=$(git ls-remote origin "refs/tags/$VERSION")
+          if [[ -z "$existing" ]]; then
+            git push origin "HEAD:refs/tags/$VERSION"
+          fi

@@ -27,6 +27,7 @@ from .rule_import import materialize_rules
 from .store import Store
 
 STATIC = Path(__file__).with_name("static")
+VERSION = Path(__file__).with_name("VERSION").read_text(encoding="utf-8").strip()
 SESSION_SECONDS = 12 * 60 * 60
 MAX_REQUEST = 10 * 1024 * 1024
 COOKIE = "proxy_manager_session"
@@ -146,6 +147,10 @@ def create_app(store=None, password=None, session_key=None, secure_cookie=None, 
     def health():
         store.ready()
         return {"status": "ok"}
+
+    @app.get("/api/version")
+    def version():
+        return {"version": VERSION}
 
     @app.post("/api/login")
     async def login(request: Request):
