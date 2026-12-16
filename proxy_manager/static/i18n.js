@@ -1,4 +1,10 @@
 const messages = {
+  "備份與恢復": ["备份与恢复", "Backup and restore"],
+  "匯出備份": ["导出备份", "Export backup"],
+  "恢復備份": ["恢复备份", "Restore backup"],
+  "選擇備份檔案": ["选择备份文件", "Choose a backup file"],
+  "備份含有訂閱網址和節點憑證，請妥善保存。": ["备份含有订阅地址和节点凭据，请妥善保存。", "Backups contain subscription URLs and proxy credentials. Keep them private."],
+  "已恢復 {restored} 項，跳過 {skipped} 項相同的項目。": ["已恢复 {restored} 项，跳过 {skipped} 项相同的项目。", "Restored {restored} items and skipped {skipped} identical items."],
   "規則集已刷新": ["规则集已刷新", "Rule set refreshed"],
   "手動維護": ["手动维护", "Manual"],
   "從 URL 匯入": ["从 URL 导入", "Import from URL"],
@@ -197,6 +203,9 @@ const messages = {
 };
 
 const errors = {
+  "备份格式无效、版本不受支持或缺少引用项目": ["備份格式無效、版本不受支援或缺少引用項目", "The backup format or version is invalid, or a referenced item is missing."],
+  "备份与现有项目发生冲突，未恢复任何项目": ["備份與現有項目發生衝突，未恢復任何項目", "The backup conflicts with an existing item. No items were restored."],
+  "备份超过 64 MiB": ["備份超過 64 MiB", "The backup exceeds 64 MiB."],
   "此项正在刷新": ["此項正在刷新", "This item is already refreshing."],
   "只有订阅和远程规则集可以刷新": ["只有訂閱和遠程規則集可以刷新", "Only subscriptions and remote rule sets can be refreshed."],
   "刷新期间规则集已修改，请重新刷新": ["刷新期間規則集已修改，請重新刷新", "The rule set changed during refresh. Try refreshing again."],

@@ -14,11 +14,13 @@ from uuid import UUID
 
 import psycopg
 from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from itsdangerous import BadData, URLSafeTimedSerializer
 from pydantic import ValidationError
 
+from .backup import BACKUP_FORMAT, BACKUP_SCHEMA, MAX_BACKUP, read_backup
 from .fetch import download, source_url
 from .models import Kind, MODELS, Profile, RuleSet, Target
 from .nodes import parse_nodes
@@ -60,6 +62,15 @@ def materialize(spec):
     if "\0" in content:
         raise ValueError("订阅含有空字符")
     return nodes
+
+
+async def bounded_body(request, limit):
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > limit:
+            raise HTTPException(413, "请求过大")
+        body.extend(chunk)
+    return bytes(body)
 
 
 def create_app(store=None, password=None, session_key=None, secure_cookie=None, loader=materialize,
@@ -104,13 +115,12 @@ def create_app(store=None, password=None, session_key=None, secure_cookie=None, 
         if request.method in {"POST", "PUT", "DELETE"}:
             if request.headers.get("X-Proxy-Manager") != "1":
                 return JSONResponse({"detail": "请求缺少管理操作标记"}, status_code=403)
-            # Bound JSON before parsing it, including chunked requests.
-            body = bytearray()
-            async for chunk in request.stream():
-                body.extend(chunk)
-                if len(body) > MAX_REQUEST:
-                    return JSONResponse({"detail": "请求过大"}, status_code=413)
-            request._body = bytes(body)
+            # Backup uploads are bounded after authentication in the endpoint.
+            if (request.method, request.url.path) != ("POST", "/api/backup"):
+                try:
+                    request._body = await bounded_body(request, MAX_REQUEST)
+                except HTTPException as exc:
+                    return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
         response = await call_next(request)
         response.headers.update({
             "X-Content-Type-Options": "nosniff",
@@ -191,6 +201,25 @@ def create_app(store=None, password=None, session_key=None, secure_cookie=None, 
     @app.get("/api/documents", dependencies=protected)
     def documents():
         return store.list()
+
+    @app.get("/api/backup", dependencies=protected)
+    def export_backup():
+        response = JSONResponse(jsonable_encoder({
+            "format": BACKUP_FORMAT, "version": BACKUP_SCHEMA, "app_version": VERSION,
+            "documents": store.backup_documents(),
+        }), headers={"Content-Disposition": 'attachment; filename="proxy-manager-backup.json"'})
+        if len(response.body) > MAX_BACKUP:
+            raise HTTPException(413, "备份超过 64 MiB")
+        return response
+
+    @app.post("/api/backup", dependencies=protected)
+    async def restore_backup(request: Request):
+        data = await bounded_body(request, MAX_BACKUP)
+
+        def restore():
+            return store.restore_backup(read_backup(data).documents)
+
+        return await asyncio.to_thread(restore)
 
     async def save(request, kind, document_id=None, revision=None):
         try:

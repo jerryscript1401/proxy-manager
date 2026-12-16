@@ -116,7 +116,7 @@ function report(message) {
 async function api(path, method = "GET", payload) {
   const response = await fetch("/api" + path, {
     method, headers: { "X-Proxy-Manager": "1", ...(payload === undefined ? {} : {"Content-Type": "application/json"}) },
-    body: payload === undefined ? undefined : JSON.stringify(payload),
+    body: payload === undefined || payload instanceof Blob ? payload : JSON.stringify(payload),
   });
   if (!response.ok) {
     if (response.status === 401 && path !== "/login") showLogin();
@@ -185,8 +185,27 @@ function showList() {
     profile: "建立第一份配置並加入策略組和路由規則。", ruleset: "新增規則集，集中管理會重複使用的規則。"};
   main.replaceChildren(
     div("heading", div("", element("h1", {}, t(title)), p(t(description))), button(t(add), () => edit(), "primary")),
+    ...(section === "profile" ? [backupPanel()] : []),
     div("stack", rows.length ? rows.map(documentCard) : div("panel empty", p(t(empty[section])))),
   );
+}
+
+function backupPanel() {
+  const file = input("", {type: "file", accept: ".json,application/json"});
+  const restore = button(t("恢復備份"), async event => {
+    await busy(event.currentTarget, async () => {
+      const result = await api("/backup", "POST", file.files[0]);
+      await load();
+      showList();
+      report(t("已恢復 {restored} 項，跳過 {skipped} 項相同的項目。", result));
+    });
+  });
+  restore.disabled = true;
+  file.addEventListener("change", () => { restore.disabled = !file.files.length; });
+  return div("panel backup", element("h2", {}, t("備份與恢復")),
+    p(t("備份含有訂閱網址和節點憑證，請妥善保存。")),
+    div("toolbar", element("a", {href: "/api/backup", download: "proxy-manager-backup.json"}, t("匯出備份"))),
+    div("toolbar", field(t("選擇備份檔案"), file), restore));
 }
 
 function subtitle(doc) {
