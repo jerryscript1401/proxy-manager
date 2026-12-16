@@ -9,6 +9,7 @@ from .ech import ECHLookup
 from .models import BUILTINS, Profile, Source
 from .nodes import surge_conversion
 from .raw import merge_mihomo, merge_surge, surge_sections
+from .rename import rename_pattern, renamed_node
 from .rule_conflicts import find_rule_conflicts
 from .rule_import import surge_match
 
@@ -36,6 +37,7 @@ def select_nodes(source_rows, target, reserved=(), sort=False):
     lookup_ech = ECHLookup() if target == "surge" else None
     for row in source_rows:
         source = Source.model_validate(row["spec"])
+        replacements = [(rename_pattern(rule.pattern), rule.replacement) for rule in source.name_replacements]
         for node in row["nodes"] or []:
             original = node["name"]
             if not matches(original, source.filters):
@@ -52,7 +54,7 @@ def select_nodes(source_rows, target, reserved=(), sort=False):
                 if reason:
                     reasons.setdefault(kind, Counter())[reason] += 1
                 continue
-            name = safe_name(source.filters.prefix + original + source.filters.suffix)
+            name = safe_name(renamed_node(original, source, replacements))
             identity = yaml.safe_dump({k: v for k, v in value.items() if k != "name"}, sort_keys=True) if target == "mihomo" else value
             if identity in nodes:
                 nodes[identity]["origins"].append((row["id"], original))
@@ -117,16 +119,23 @@ def node_file(nodes, target):
 def profile_file(profile: Profile, nodes, rulesets, target, *, snapshots=None, report=None):
     groups = []
     for group in profile.groups:
-        eligible = set(group.sources or profile.sources)
-        members = [
-            item["name"] for item in nodes if any(
-                source_id in eligible and matches(original, group.filters)
-                for source_id, original in item["origins"]
+        members = list(group.member_groups)
+        if group.include_nodes:
+            eligible = set(group.sources or profile.sources)
+            members.extend(
+                item["name"] for item in nodes if any(
+                    source_id in eligible and matches(original, group.filters)
+                    for source_id, original in item["origins"]
+                )
             )
-        ]
-        # The exported profile remains importable when a group has no matching proxies.
+        if group.mode == "select":
+            if group.direct:
+                members.append("DIRECT")
+            if group.reject:
+                members.append("REJECT")
+        # The exported profile remains importable when a group has no members.
         external = group.surge_policy_path if target == "surge" else group.mihomo_provider
-        if (not members and not external) or (group.direct and group.mode == "select"):
+        if not members and not external:
             members.append("DIRECT")
         groups.append((group, members))
     rules = []

@@ -5,7 +5,9 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
 from .fetch import source_url
+from .flags import flag_codes
 from .raw import raw_policies
+from .rename import CAPTURE, rename_pattern
 
 Kind = Literal["source", "profile", "ruleset"]
 Target = Literal["surge", "mihomo"]
@@ -40,6 +42,37 @@ class NodeFilters(Model):
         return line_safe(value)
 
 
+class NameReplacement(Model):
+    pattern: Annotated[str, StringConstraints(min_length=1, max_length=300)]
+    replacement: ShortText = ""
+
+    @model_validator(mode="after")
+    def check_replacement(self):
+        compiled = rename_pattern(line_safe(self.pattern))
+        references = CAPTURE.findall(line_safe(self.replacement))
+        if any(ref != "$" and int(ref) > compiled.groups for ref in references):
+            raise ValueError("替换内容引用了不存在的捕获组")
+        return self
+
+
+class FlagOverride(Model):
+    pattern: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]
+    region: str
+
+    @field_validator("pattern")
+    @classmethod
+    def validate_pattern(cls, value):
+        return line_safe(value)
+
+    @field_validator("region")
+    @classmethod
+    def validate_region(cls, value):
+        code = value.strip().upper()
+        if code not in flag_codes():
+            raise ValueError("请输入有效的两位国家或地区代码")
+        return code
+
+
 class Source(Model):
     name: Name
     url: str = Field(default="", max_length=4096)
@@ -47,6 +80,10 @@ class Source(Model):
     user_agent: ShortText = "proxy-manager/1.0"
     refresh_minutes: int = Field(default=60, ge=0, le=10080)
     filters: NodeFilters = Field(default_factory=NodeFilters)
+    remove_flags: bool = False
+    add_flags: bool = False
+    flag_overrides: list[FlagOverride] = Field(default_factory=list, max_length=50)
+    name_replacements: list[NameReplacement] = Field(default_factory=list, max_length=20)
 
     @model_validator(mode="after")
     def check_source(self):
@@ -67,8 +104,11 @@ class Group(Model):
     name: Name
     mode: Literal["select", "url-test", "fallback", "load-balance"] = "select"
     sources: list[UUID] = Field(default_factory=list, max_length=100)
+    include_nodes: bool = True
+    member_groups: list[Name] = Field(default_factory=list, max_length=50)
     filters: NodeFilters = Field(default_factory=NodeFilters)
     direct: bool = True
+    reject: bool = False
     interval: int = Field(default=300, ge=30, le=86400)
 
     mihomo_provider: str = Field(default="", max_length=4096)
@@ -166,9 +206,31 @@ class Profile(Model):
         policies = {"DIRECT", "REJECT"} | {group.name for group in self.groups}
         if self.fallback not in policies or any(route.policy not in policies for route in self.routes):
             raise ValueError("规则使用了不存在的策略组")
-        if any(set(group.sources) - set(self.sources) for group in self.groups):
+        if any(group.include_nodes and set(group.sources) - set(self.sources) for group in self.groups):
             raise ValueError("策略组只能使用已选的上游订阅")
+        self.check_group_members()
         return self
+
+    def check_group_members(self):
+        members = {group.name: group.member_groups for group in self.groups}
+        for selected in members.values():
+            if len(set(selected)) != len(selected) or set(selected) - members.keys():
+                raise ValueError("子策略组不存在或重复")
+        visiting, visited = set(), set()
+
+        def visit(name):
+            if name in visiting:
+                raise ValueError("策略组不能循环引用")
+            if name in visited:
+                return
+            visiting.add(name)
+            for child in members[name]:
+                visit(child)
+            visiting.remove(name)
+            visited.add(name)
+
+        for name in members:
+            visit(name)
 
 
 class RuleSet(Model):

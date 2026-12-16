@@ -86,6 +86,23 @@ class RuleProviders(unittest.TestCase):
 
 @unittest.skipUnless(os.getenv("DATABASE_URL"), "requires PostgreSQL")
 class RemoteRulesHTTP(unittest.TestCase):
+    def test_large_surge_file_is_served_as_a_mihomo_provider(self):
+        client = Client()
+        client.wait()
+        client.login()
+        store = Store(os.environ["DATABASE_URL"])
+        spec = RuleSet(name="Large rule set", url="https://example.org/privacy.list",
+                       import_format="surge", refresh_minutes=0)
+        rules = [f"DOMAIN-SUFFIX,host-{index}.example.org" for index in range(39_935)]
+        rules.append("IP-CIDR,203.0.113.0/24,no-resolve")
+        upstream = "\n".join(rules)
+        rule_id = store.save("ruleset", spec, loader=lambda data: parse_ruleset(upstream, data["import_format"]))
+        self.addCleanup(store.delete, rule_id, 1)
+
+        share = client.request(f"/api/documents/{rule_id}/share/rotate", 200, "PUT")["share"]
+        provider = yaml.safe_load(Client().request(f"/s/{share}/mihomo.yaml"))
+        self.assertEqual(provider, {"payload": rules})
+
     def test_profile_inlines_last_good_and_refreshed_snapshot(self):
         client = Client()
         client.wait()

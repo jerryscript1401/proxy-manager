@@ -3,6 +3,7 @@ import io
 import os
 import unittest
 from unittest.mock import Mock, patch
+from urllib.parse import urlencode
 from uuid import UUID
 
 import yaml
@@ -10,7 +11,8 @@ import yaml
 from proxy_manager.fetch import connect_public, download
 from proxy_manager.models import Profile, Source
 from proxy_manager.nodes import parse_nodes, to_surge
-from proxy_manager.render import profile_file
+from proxy_manager.render import node_file, profile_file, select_nodes
+from proxy_manager.rename import renamed_node
 from proxy_manager.store import Store
 from support import Client
 
@@ -59,6 +61,97 @@ class Nodes(unittest.TestCase):
 
 
 class Profiles(unittest.TestCase):
+    def test_replace_node_flags_using_country_names_codes_and_overrides(self):
+        source = Source(name="Nodes", text=NODES, remove_flags=True, add_flags=True, flag_overrides=[
+            {"pattern": "SPECIAL-?", "region": "nz"},
+            {"pattern": "special-*", "region": "GB"},
+        ])
+        pairs = {
+            "🇨🇳 HK01": "🇭🇰 HK01",
+            "🇭🇰 臺灣 02": "🇹🇼 臺灣 02",
+            "SGP-02": "🇸🇬 SGP-02",
+            "us-01": "🇺🇸 us-01",
+            "英国🇭🇰 07": "🇬🇧 英国 07",
+            "罗马尼亚": "🇷🇴 罗马尼亚",
+            "CL 01": "🇨🇱 CL 01",
+            "Frankfurt": "🇩🇪 Frankfurt",
+            "HND01": "🇭🇳 HND01",
+            "🇭🇰 special-7": "🇳🇿 special-7",
+            "special-12": "🇬🇧 special-12",
+            "Relay-7 🇹🇼": "🇹🇼 Relay-7",
+            "Relay-8 🇯🇵🇰🇷": "Relay-8",
+            "Premium in service": "Premium in service",
+        }
+        for original, expected in pairs.items():
+            with self.subTest(original=original):
+                self.assertEqual(renamed_node(original, source, []), expected)
+        keep_flags = source.model_copy(update={"remove_flags": False})
+        self.assertEqual(renamed_node("🇯🇵 HK01", keep_flags, []), "🇯🇵 HK01")
+        with self.assertRaisesRegex(ValueError, "两位国家或地区代码"):
+            Source(name="Nodes", text=NODES, flag_overrides=[{"pattern": "*HK*", "region": "ZZ"}])
+
+    def test_manual_policy_groups_can_use_builtins_without_proxy_nodes(self):
+        profile = Profile(name="Policies", groups=[
+            {"name": "禁止访问", "include_nodes": False, "direct": False, "reject": True},
+            {"name": "全球直连", "include_nodes": False},
+            {"name": "节点选择", "include_nodes": False, "member_groups": ["全球直连", "禁止访问"], "reject": True},
+        ])
+        surge = profile_file(profile, [], {}, "surge")
+        self.assertIn("禁止访问 = select, REJECT\n", surge)
+        self.assertIn("全球直连 = select, DIRECT\n", surge)
+        self.assertIn("节点选择 = select, 全球直连, 禁止访问, DIRECT, REJECT\n", surge)
+        mihomo = yaml.safe_load(profile_file(profile, [], {}, "mihomo"))
+        self.assertEqual({group["name"]: group["proxies"] for group in mihomo["proxy-groups"]}, {
+            "禁止访问": ["REJECT"],
+            "全球直连": ["DIRECT"],
+            "节点选择": ["全球直连", "禁止访问", "DIRECT", "REJECT"],
+        })
+
+    def test_batch_renaming_and_nested_groups_in_both_exports(self):
+        source_id = UUID(int=1)
+        source = Source(name="Regional nodes", text=NODES, remove_flags=True, filters={"prefix": "[Lab] "},
+                        name_replacements=[{"pattern": r"^香港 (\d+)$", "replacement": "HK-$1"},
+                                           {"pattern": r"^HK-(\d+)$", "replacement": "🇭🇰 RENAMED-$1"}])
+        upstream = {"id": source_id, "spec": source.model_dump(mode="json"), "nodes": parse_nodes(
+            NODES.replace("香港 1", "🇨🇳 香港 1")
+        )}
+        profile = Profile(
+            name="Regional traffic", sources=[source_id], fallback="节点选择",
+            groups=[
+                {"name": "节点选择", "include_nodes": False, "member_groups": ["手动切换", "香港节点"], "direct": False},
+                {"name": "香港节点", "mode": "url-test", "filters": {"include": ["*香港 1"]}},
+                {"name": "手动切换", "member_groups": ["香港节点"], "filters": {"include": ["*日本*"]}, "direct": False},
+            ],
+        )
+        renamed = "_Lab_ 🇭🇰 RENAMED-1"
+        for target in ("surge", "mihomo"):
+            with self.subTest(target=target):
+                nodes, _, _ = select_nodes([upstream], target)
+                self.assertIn(renamed, node_file(nodes, target))
+                self.assertFalse(any("🇨🇳" in node["name"] for node in nodes))
+                output = profile_file(profile, nodes, {}, target)
+                if target == "surge":
+                    self.assertIn("节点选择 = select, 手动切换, 香港节点\n", output)
+                    self.assertIn(f"香港节点 = url-test, {renamed}, interval=300", output)
+                    self.assertIn("手动切换 = select, 香港节点, _Lab_ 日本 1", output)
+                else:
+                    groups = {group["name"]: group["proxies"] for group in yaml.safe_load(output)["proxy-groups"]}
+                    self.assertEqual(groups["节点选择"], ["手动切换", "香港节点"])
+                    self.assertEqual(groups["香港节点"], [renamed])
+                    self.assertEqual(groups["手动切换"], ["香港节点", "_Lab_ 日本 1"])
+
+    def test_validates_nested_group_references_and_rename_patterns(self):
+        for members, error in ((["A"], "循环引用"), (["Missing"], "不存在"),
+                               (["B", "B"], "重复"), (["B"], "循环引用")):
+            with self.subTest(members=members), self.assertRaisesRegex(ValueError, error):
+                Profile(name="Invalid", groups=[{"name": "A", "member_groups": members},
+                                               {"name": "B", "member_groups": ["A"]}])
+        for pattern, replacement, error in (("[", "", "正则表达式无效"), ("(HK)", "$2", "不存在的捕获组")):
+            with self.subTest(pattern=pattern), self.assertRaisesRegex(ValueError, error):
+                Source(name="Invalid", text=NODES, name_replacements=[
+                    {"pattern": pattern, "replacement": replacement},
+                ])
+
     def test_native_external_providers_and_raw_sections(self):
         profile = Profile.model_validate({
             "name": "Providers",
@@ -172,6 +265,14 @@ class Integration(unittest.TestCase):
         token = client.request(path + "/share/rotate", method="PUT")["share"]
         self.assertEqual(anonymous.request(f"/s/{token}/mihomo.yaml"), mihomo["text"])
         self.assertEqual(anonymous.request(f"/s/{token}/surge.conf"), surge["text"])
+        for origin in (anonymous.base, "https://proxy.example.test:8443"):
+            managed = f"/s/{token}/surge.conf?" + urlencode({"managed": origin})
+            self.assertEqual(
+                anonymous.request(managed),
+                f"#!MANAGED-CONFIG {origin}{managed} interval=3600 strict=false\n\n" + surge["text"],
+            )
+        bad_origin = urlencode({"managed": "https://proxy.example.test/path"})
+        anonymous.request(f"/s/{token}/surge.conf?{bad_origin}", 422)
         client.request(path + "/share/rotate", method="PUT")
         anonymous.request(f"/s/{token}/surge.conf", 404)
         current = client.request(path + "/share/rotate", method="PUT")["share"]

@@ -8,7 +8,7 @@ import yaml
 
 from .fetch import download
 
-MAX_IMPORTED_RULES = 10000
+MAX_IMPORTED_RULES = 100_000
 DESTINATION_IP_TYPES = {"IP-CIDR", "IP-CIDR6", "IP-ASN", "GEOIP", "IP-SUFFIX"}
 MIHOMO_TYPES = DESTINATION_IP_TYPES | {
     "DOMAIN", "DOMAIN-SUFFIX", "DOMAIN-KEYWORD", "DOMAIN-WILDCARD", "DOMAIN-REGEX", "GEOSITE",
@@ -155,7 +155,7 @@ def parse_lines(lines, parser):
     if not lines:
         raise ValueError("规则集未包含可导入的规则")
     if len(lines) > MAX_IMPORTED_RULES:
-        raise ValueError("规则集条目数量超过 10000")
+        raise ValueError(f"规则集条目数量超过 {MAX_IMPORTED_RULES}")
     result = []
     for index, line in enumerate(lines, 1):
         try:
