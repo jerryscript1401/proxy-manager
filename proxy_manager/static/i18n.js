@@ -208,6 +208,7 @@ const errors = {
   "规则集在 Mihomo 和 Surge 中的匹配含义不同，请选择上游标注的格式": ["規則集在 Mihomo 和 Surge 中的匹配含義不同，請選擇上游標示的格式", "This rule set matches differently in Mihomo and Surge. Choose the format indicated by the source."],
   "规则集未包含可导入的规则": ["規則集未包含可匯入的規則", "The rule set contains no importable rules."],
   "规则集条目数量超过 10000": ["規則集條目數量超過 10000", "The rule set contains more than 10,000 items."],
+  "规则集条目数量超过 100000": ["規則集條目數量超過 100000", "The rule set contains more than 100,000 items."],
   "无法下载规则集，请检查地址、编码和服务器连通性": ["無法下載規則集，請檢查網址、編碼和伺服器連線", "Could not download the rule set. Check the URL, encoding, and upstream connectivity."],
   "请选择规则集地址或手动规则": ["請選擇規則集網址或手動規則", "Use a rule set URL or enter rules manually."],
   "配置引用的远程规则超过 100000 条": ["配置引用的遠程規則超過 100000 條", "The profile references more than 100,000 remote rules."],
