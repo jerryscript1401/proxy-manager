@@ -7,7 +7,7 @@ from pydantic import AwareDatetime, Field, model_validator
 from .models import Kind, MODELS, Model, Profile
 from .nodes import plausible
 from .render import MAX_NODES
-from .rule_import import MAX_IMPORTED_RULES, classical_rule
+from .rule_import import classical_rule, paired_snapshot, paired_surge_rule, parse_lines
 
 BACKUP_FORMAT = "proxy-manager-backup"
 BACKUP_SCHEMA = 1
@@ -18,7 +18,7 @@ class BackupDocument(Model):
     id: UUID
     kind: Kind
     spec: dict
-    snapshot: list | None = None
+    snapshot: list | dict[str, list] | None = None
     refreshed_at: AwareDatetime | None = None
     parser_version: int = Field(default=0, ge=0, le=2147483647)
 
@@ -30,22 +30,20 @@ class BackupDocument(Model):
         if self.snapshot is None:
             return self
         if self.kind == "source":
-            if not 0 < len(self.snapshot) <= MAX_NODES or not all(valid_node(node) for node in self.snapshot):
+            if (not isinstance(self.snapshot, list) or not 0 < len(self.snapshot) <= MAX_NODES
+                    or not all(valid_node(node) for node in self.snapshot)):
                 raise ValueError("invalid node snapshot")
-        elif self.kind == "ruleset" and self.spec["url"]:
-            if not 0 < len(self.snapshot) <= MAX_IMPORTED_RULES:
-                raise ValueError("invalid rule snapshot size")
-            for rule in self.snapshot:
-                if not isinstance(rule, str) or len(rule) > 1000 or not single_line(rule):
-                    raise ValueError("invalid rule snapshot entry")
-                classical_rule(rule)
+        elif self.kind == "ruleset" and self.spec.get("paired_import"):
+            if not isinstance(self.snapshot, dict) or self.snapshot.keys() != {"mihomo", "surge"}:
+                raise ValueError("invalid paired rule snapshot")
+            mihomo = parse_lines(self.snapshot["mihomo"], classical_rule)
+            surge = parse_lines(self.snapshot["surge"], paired_surge_rule)
+            self.snapshot = paired_snapshot(mihomo, surge)
+        elif self.kind == "ruleset" and self.spec["url"] and isinstance(self.snapshot, list):
+            parse_lines(self.snapshot, classical_rule)
         else:
             raise ValueError("unexpected snapshot")
         return self
-
-
-def single_line(value):
-    return not any(ord(char) < 32 or ord(char) == 127 for char in value)
 
 
 def valid_node(node):

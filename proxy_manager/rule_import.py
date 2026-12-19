@@ -19,6 +19,7 @@ MIHOMO_TYPES = DESTINATION_IP_TYPES | {
 LOGICAL_TYPES = {"AND", "OR", "NOT"}
 SURGE_TYPES = {"DOMAIN", "DOMAIN-SUFFIX", "DOMAIN-KEYWORD", "IP-CIDR", "IP-CIDR6", "GEOIP", "IP-ASN"}
 SURGE_IMPORT_TYPES = SURGE_TYPES | {"DEST-PORT", "SRC-PORT", "SRC-IP"}
+SURGE_NATIVE_TYPES = {"USER-AGENT", "URL-REGEX", "PROCESS-NAME", "DOMAIN-WILDCARD"}
 HOST_LABEL = re.compile(r"[a-z0-9_\-]{1,63}", re.IGNORECASE | re.ASCII)
 
 
@@ -167,8 +168,10 @@ def parse_lines(lines, parser):
     return result
 
 
-def parse_rule_provider(content, behavior):
-    lines, _ = rule_lines(content)
+def parse_rule_provider(content, behavior, *, expected_yaml=None):
+    lines, is_yaml = rule_lines(content)
+    if expected_yaml is not None and is_yaml != expected_yaml:
+        raise ValueError("Mihomo 规则集内容与所选文件格式不符")
     parser = {"classical": classical_rule, "domain": domain_rule, "ipcidr": cidr_rule}[behavior]
     return parse_lines(lines, parser)
 
@@ -201,11 +204,47 @@ def parse_ruleset(content, source_format):
     return mihomo
 
 
-def materialize_rules(spec):
+def download_rules(url):
     try:
-        content = download(spec["url"], "proxy-manager/1.0")
+        return download(url, "proxy-manager/1.0")
     except (http.client.HTTPException, OSError, UnicodeError) as exc:
         raise ValueError("无法下载规则集，请检查地址、编码和服务器连通性") from exc
+
+
+def paired_surge_rule(line):
+    kind, _, operand = line.partition(",")
+    kind, operand = kind.strip().upper(), operand.strip()
+    if kind not in SURGE_NATIVE_TYPES:
+        return surge_text_rule(line)
+    # A quoted URL regex may contain commas. Reject extra fields so the
+    # exporter can append the policy without changing the rule parameters.
+    if operand and (not any(char in operand for char in ',"')
+                    or kind == "URL-REGEX" and re.fullmatch(r'"[^"]+"', operand)):
+        return f"{kind},{operand}"
+    raise ValueError
+
+
+def paired_snapshot(mihomo, surge):
+    if not set(mihomo).issubset(surge):
+        raise ValueError("Surge 规则集未包含全部 Mihomo 规则")
+    return {"mihomo": mihomo, "surge": [surge_match(rule) or rule for rule in surge]}
+
+
+def materialize_pair(pair):
+    if pair["format"] == "mrs":
+        raise ValueError("MRS 规则集请使用从 URL 引用")
+    mihomo = parse_rule_provider(download_rules(pair["mihomo_url"]), pair["behavior"],
+                                 expected_yaml=pair["format"] == "yaml")
+    lines, is_yaml = rule_lines(download_rules(pair["surge_url"]))
+    if is_yaml:
+        raise ValueError("Surge 规则集使用纯文本，请选择 Mihomo 或自动识别来导入 YAML")
+    return paired_snapshot(mihomo, parse_lines(lines, paired_surge_rule))
+
+
+def materialize_rules(spec):
+    if pair := spec.get("paired_import"):
+        return materialize_pair(pair)
+    content = download_rules(spec["url"])
     if source_format := spec.get("import_format"):
         return parse_ruleset(content, source_format)
     return parse_rule_provider(content, spec.get("behavior", "classical"))

@@ -213,7 +213,7 @@ function subtitle(doc) {
     if (doc.spec.reference) return t("從 URL 引用 · 由客戶端更新");
     const count = t("{count} 條規則", {count: doc.rule_count});
     const updated = doc.refreshed_at ? t("更新於 {date}", {date: new Date(doc.refreshed_at).toLocaleString(language)}) : t("等待首次更新");
-    return doc.spec.url ? `${count} · ${updated}` : count;
+    return doc.spec.url || doc.spec.paired_import ? `${count} · ${updated}` : count;
   }
   if (doc.kind === "profile") return t("{sources} 個上游 · {groups} 個策略組 · {routes} 條路由", {
     sources: doc.spec.sources.length, groups: doc.spec.groups.length, routes: doc.spec.routes.length,
@@ -225,7 +225,7 @@ function subtitle(doc) {
 function documentCard(doc) {
   const actions = div("toolbar", button(t("編輯"), () => edit(doc)),
     doc.spec.reference ? null : button(t("預覽與連結"), () => exportsPanel(doc)));
-  if (doc.kind === "source" || (doc.kind === "ruleset" && doc.spec.url)) actions.append(button(t("刷新"), async event => {
+  if (doc.kind === "source" || (doc.kind === "ruleset" && (doc.spec.url || doc.spec.paired_import))) actions.append(button(t("刷新"), async event => {
     await busy(event.currentTarget, async () => {
       const {problem} = await api(`/documents/${doc.id}/refresh`, "POST");
       await load();
@@ -371,14 +371,14 @@ function repeat(list, factory, addedText, fallback, onChange = () => {}) {
 }
 
 function rulesetEditor(spec = {rules: []}) {
-  const initialMode = spec.reference ? "reference" : spec.url ? "remote" : "manual";
+  const initialMode = spec.reference ? "reference" : spec.url || spec.paired_import ? "remote" : "manual";
   const mode = select([["manual", t("手動維護")], ["remote", t("從 URL 匯入")], ["reference", t("從 URL 引用")]], initialMode);
   const url = input(spec.url || "", {type: "url", placeholder: "https://raw.githubusercontent.com/…", maxLength: 4096});
   const legacyMihomo = spec.url && !spec.import_format;
   const format = select([["auto", t("自動辨識")], ["mihomo", "Mihomo"], ["surge", "Surge"]],
     spec.import_format ?? (legacyMihomo ? "mihomo" : "auto"));
   const interval = input(spec.refresh_minutes ?? 60, {type: "number", min: 0, max: 10080, required: true});
-  const rules = repeat(spec.rules, rulePart, t("新增規則"), blankRule);
+  const rules = repeat(spec.rules ?? [], rulePart, t("新增規則"), blankRule);
   const scope = select(scopes.map(([value, label]) => [value, t(label)]), "common");
   const pasted = textBox("", {class: "code", placeholder: "DOMAIN-SUFFIX,example.com\nIP-CIDR,203.0.113.0/24"});
   const batch = element("details", {}, element("summary", {}, t("批次貼上")),
@@ -398,37 +398,46 @@ function rulesetEditor(spec = {rules: []}) {
     field(t("規則集網址"), url, t("伺服器定時拉取並將規則寫入配置，客戶端只更新配置訂閱。")),
     div("fields", field(t("匯入格式"), format),
       field(t("刷新間隔（分鐘）"), interval, t("填 0 只手動刷新，或輸入至少 5 分鐘。"))));
-  const ref = spec.reference || {};
+  const [pairLabel, paired] = checkbox(t("同時匯入 Mihomo 和 Surge"), Boolean(spec.paired_import));
+  const ref = spec.reference || spec.paired_import || {};
   const addressOptions = {type: "url", required: true, maxLength: 4096};
   const mihomo = input(ref.mihomo_url || "", addressOptions);
   const surge = input(ref.surge_url || "", addressOptions);
   const behavior = select(strings(["classical", "domain", "ipcidr"]), ref.behavior ?? "classical");
   const providerFormat = select(strings(["yaml", "text", "mrs"]), ref.format ?? "yaml");
-  const clientInterval = input(ref.refresh_minutes ?? 1440, {type: "number", min: 5, max: 10080, required: true});
-  const reference = element("fieldset", {class: "stack rule-source"},
-    p(t("網址會寫入生成的配置，規則集由客戶端下載和更新。")),
+  const pairInterval = input(ref.refresh_minutes ?? 1440, {type: "number", min: 5, max: 10080, required: true});
+  const intervalLabel = element("span");
+  const pairDescription = p("");
+  const pairFields = element("fieldset", {class: "stack rule-source"}, pairDescription,
     field(t("Clash / Mihomo 規則集網址"), mihomo), field(t("Surge 規則集網址"), surge),
     div("fields", field(t("Mihomo 規則類型"), behavior), field(t("Mihomo 檔案格式"), providerFormat),
-      field(t("客戶端更新間隔（分鐘）"), clientInterval)));
+      field(intervalLabel, pairInterval)));
   function display() {
-    for (const [key, panel] of Object.entries({manual, remote, reference})) {
-      panel.hidden = panel.disabled = mode.value !== key;
-    }
+    const references = mode.value === "reference";
+    const importing = mode.value === "remote";
+    manual.hidden = manual.disabled = mode.value !== "manual";
+    pairLabel.hidden = !importing;
+    remote.hidden = remote.disabled = !importing || paired.checked;
+    pairFields.hidden = pairFields.disabled = !references && !(importing && paired.checked);
+    pairDescription.textContent = t(references ? "網址會寫入生成的配置，規則集由客戶端下載和更新。"
+      : "伺服器分別下載兩份規則，依客戶端寫入配置。");
+    intervalLabel.textContent = t(references ? "客戶端更新間隔（分鐘）" : "刷新間隔（分鐘）");
     const mrs = providerFormat.querySelector('option[value="mrs"]');
-    mrs.disabled = behavior.value === "classical";
+    mrs.disabled = !references || behavior.value === "classical";
     if (mrs.disabled && providerFormat.value === "mrs") providerFormat.value = "yaml";
   }
   url.required = true;
   display();
   mode.addEventListener("change", display);
+  paired.addEventListener("change", display);
   behavior.addEventListener("change", display);
   return {
-    node: div("panel stack", element("h2", {}, t("規則")), field(t("規則集來源"), mode), remote, manual, reference),
+    node: div("panel stack", element("h2", {}, t("規則")), field(t("規則集來源"), mode), pairLabel, remote, manual, pairFields),
     value: () => {
       if (mode.value === "manual") return {rules: rules.values()};
-      if (mode.value === "reference") return {reference: {
+      if (mode.value === "reference" || paired.checked) return {[mode.value === "reference" ? "reference" : "paired_import"]: {
         mihomo_url: mihomo.value.trim(), surge_url: surge.value.trim(), behavior: behavior.value,
-        format: providerFormat.value, refresh_minutes: Number(clientInterval.value),
+        format: providerFormat.value, refresh_minutes: Number(pairInterval.value),
       }};
       const address = url.value.trim();
       const parser = legacyMihomo && address === spec.url && format.value === "mihomo"
@@ -594,7 +603,23 @@ function edit(doc, draft = doc?.spec) {
     status.textContent = "";
     void busy(submit, async () => {
       const path = "/documents/" + kind + (doc ? `/${doc.id}${revision}` : "");
-      await api(path, doc ? "PUT" : "POST", collect());
+      const payload = collect();
+      if (payload.reference && payload.reference.format !== "mrs" && !doc?.spec.paired_import) {
+        status.textContent = t("正在檢查兩份規則能否匯入…");
+        let suggestion;
+        try {
+          suggestion = await api("/rulesets/inline-check", "POST", payload.reference);
+        } catch (error) {
+          if (error.status === 401) throw error;
+        }
+        if (!form.isConnected) return;
+        status.textContent = "";
+        if (suggestion?.eligible && confirm(t("兩份規則都能匯入，且 Surge 包含全部 Mihomo 規則。改為從 URL 匯入？取消會保留引用。"))) {
+          payload.paired_import = payload.reference;
+          delete payload.reference;
+        }
+      }
+      await api(path, doc ? "PUT" : "POST", payload);
       await load();
       showList();
       report(t("已儲存"));
@@ -712,6 +737,7 @@ function exportsPanel(doc) {
         data.skipped_rules?.length ? div("stack", p(t("Surge 略過了無法可靠轉換的遠程規則。")),
           element("ul", {class: "preview-reasons"}, data.skipped_rules.map(row =>
             element("li", {}, `${row.ruleset} · ${row.type} (${row.count})`)))) : null,
+        data.reference_fallbacks?.length ? p(t("以下規則集暫時以 URL 引用：{names}", {names: data.reference_fallbacks.join(" · ")})) : "",
         ruleConflictPanel(data.rule_conflicts),
         element("pre", {}, data.text),
         div("toolbar", button(t("下載檔案"), () => {

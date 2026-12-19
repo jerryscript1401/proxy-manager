@@ -265,11 +265,15 @@ class RuleSet(Model):
     import_format: Literal["auto", "mihomo", "surge"] | None = None
     refresh_minutes: int = Field(default=60, ge=0, le=10080)
     reference: RuleReference | None = Field(default=None, exclude_if=lambda value: value is None)
+    paired_import: RuleReference | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def check_ruleset(self):
-        if self.reference and (self.url or self.rules):
+        if (self.reference and (self.paired_import or self.url or self.rules)
+                or self.paired_import and (self.url or self.rules)):
             raise ValueError("规则集只能选择一种来源")
+        if self.paired_import and self.paired_import.format == "mrs":
+            raise ValueError("MRS 规则集请使用从 URL 引用")
         if self.url:
             source_url(self.url)
             if self.rules:

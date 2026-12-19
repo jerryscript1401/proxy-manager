@@ -1,12 +1,14 @@
 import os
 import unittest
+from unittest.mock import patch
 from uuid import UUID
 
 import yaml
 
-from proxy_manager.models import RuleSet
+from proxy_manager.models import Profile, RuleReference, RuleSet
+from proxy_manager.render import profile_file
 from proxy_manager.rule_conflicts import find_rule_conflicts
-from proxy_manager.rule_import import parse_rule_provider, parse_ruleset, surge_match
+from proxy_manager.rule_import import materialize_rules, parse_rule_provider, parse_ruleset, surge_match
 from proxy_manager.store import Store
 from support import Client
 
@@ -18,8 +20,45 @@ CLASSICAL = """payload:
   - AND,((DOMAIN,www.example.org),(NETWORK,TCP))
 """
 
+PAIR = RuleReference(mihomo_url="https://files.example.invalid/clash.yaml",
+                     surge_url="https://files.example.invalid/surge.list", refresh_minutes=5)
+PAIR_MIHOMO = ["DOMAIN,one.example.org", "DOMAIN-SUFFIX,example.net"]
+PAIR_SURGE = ["DOMAIN-SUFFIX,example.net", "USER-AGENT,Surge*", "DOMAIN,one.example.org"]
+
 
 class RuleProviders(unittest.TestCase):
+    def test_paired_import_checks_containment_and_preserves_both_orders(self):
+        upstream = {PAIR.mihomo_url: yaml.safe_dump({"payload": PAIR_MIHOMO}),
+                    PAIR.surge_url: "\n".join(PAIR_SURGE)}
+        spec = RuleSet(name="Pair", paired_import=PAIR).model_dump(mode="json")
+        with patch("proxy_manager.rule_import.download", side_effect=lambda url, _: upstream[url]):
+            self.assertEqual(materialize_rules(spec), {"mihomo": PAIR_MIHOMO, "surge": PAIR_SURGE})
+            upstream[PAIR.surge_url] = "DOMAIN,one.example.org\n"
+            with self.assertRaisesRegex(ValueError, "未包含全部"):
+                materialize_rules(spec)
+            upstream[PAIR.surge_url] = "\n".join(PAIR_SURGE + ["URL-REGEX,unsafe,extra"])
+            with self.assertRaisesRegex(ValueError, "第 4 项"):
+                materialize_rules(spec)
+        with patch("proxy_manager.rule_import.download", side_effect=ValueError("订阅大小超过 4 MiB")):
+            with self.assertRaisesRegex(ValueError, "4 MiB"):
+                materialize_rules(spec)
+
+    def test_paired_import_falls_back_in_place_only_for_the_over_limit_client(self):
+        rule_id = UUID(int=1)
+        profile = Profile(name="Capped", routes=[
+            {"rule": {"match": "DOMAIN,first.example.org"}, "policy": "DIRECT"},
+            {"ruleset": rule_id, "policy": "REJECT"},
+            {"rule": {"match": "DOMAIN,last.example.org"}, "policy": "DIRECT"},
+        ])
+        rulesets = {rule_id: RuleSet(name="Pair", paired_import=PAIR)}
+        snapshots = {rule_id: {"mihomo": PAIR_MIHOMO, "surge": PAIR_SURGE}}
+        with patch("proxy_manager.render.MAX_IMPORTED_PROFILE_RULES", 2):
+            mihomo = yaml.safe_load(profile_file(profile, [], rulesets, "mihomo", snapshots=snapshots))
+            surge = profile_file(profile, [], rulesets, "surge", snapshots=snapshots)
+        self.assertEqual(mihomo["rules"][1:3], [rule + ",REJECT" for rule in PAIR_MIHOMO])
+        self.assertEqual(surge.split("[Rule]\n", 1)[1].splitlines()[1],
+                         f"RULE-SET,{PAIR.surge_url},REJECT,update-interval=300")
+
     def test_import_by_client_format(self):
         google = "payload:\n  - google-ohttp-relay-safebrowsing.fastly-edge.com\n  - +.google.com\n"
         for source_format in ("auto", "mihomo"):
@@ -86,6 +125,37 @@ class RuleProviders(unittest.TestCase):
 
 @unittest.skipUnless(os.getenv("DATABASE_URL"), "requires PostgreSQL")
 class RemoteRulesHTTP(unittest.TestCase):
+    def test_paired_import_uses_server_snapshots_for_profiles_and_backup(self):
+        client = Client()
+        client.wait()
+        client.login()
+        store = Store(os.environ["DATABASE_URL"])
+        snapshot = {"mihomo": PAIR_MIHOMO, "surge": PAIR_SURGE}
+        spec = RuleSet(name="Inline pair fixture", paired_import=PAIR)
+        rule_id = store.save("ruleset", spec, loader=lambda _: snapshot)
+        self.addCleanup(store.delete, rule_id, 1)
+        rows = {row["id"]: row for row in client.request("/api/documents")}
+        self.assertEqual(rows[str(rule_id)]["rule_count"], 3)
+        profile_id = client.request("/api/documents/profile", 201, "POST", {
+            "name": "Profile with inline pair", "routes": [{"ruleset": str(rule_id), "policy": "DIRECT"}],
+        })["id"]
+        self.addCleanup(store.delete, UUID(profile_id), 1)
+        path = f"/api/documents/{profile_id}/preview"
+        self.assertEqual(yaml.safe_load(client.request(path + "/mihomo")["text"])["rules"],
+                         [*(rule + ",DIRECT" for rule in PAIR_MIHOMO), "MATCH,DIRECT"])
+        self.assertEqual(client.request(path + "/surge")["text"].split("[Rule]\n", 1)[1].splitlines(),
+                         [*(rule + ",DIRECT" for rule in PAIR_SURGE), "FINAL,DIRECT"])
+        backup = client.request("/api/backup")
+        backup["documents"] = [doc for doc in backup["documents"] if doc["id"] in {str(rule_id), profile_id}]
+        self.assertEqual(client.request("/api/backup", 200, "POST", backup), {"restored": 0, "skipped": 2})
+        with store.connection() as conn:
+            conn.execute("UPDATE documents SET checked_at = now() - interval '6 minutes' WHERE id = %s", (rule_id,))
+        self.assertIn(rule_id, {row["id"] for row in store.due()})
+        self.assertIsNone(store.refresh(rule_id, None, scheduled=True, rule_loader=lambda _: snapshot))
+        self.assertNotIn(rule_id, {row["id"] for row in store.due()})
+        binary = PAIR.model_dump(mode="json") | {"format": "mrs", "behavior": "domain"}
+        self.assertEqual(client.request("/api/rulesets/inline-check", 200, "POST", binary), {"eligible": False})
+
     def test_referenced_urls_are_rendered_in_place_without_fetching(self):
         client = Client()
         client.wait()
