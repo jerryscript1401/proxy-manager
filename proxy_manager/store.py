@@ -44,7 +44,10 @@ class Store:
             return conn.execute("""
                 SELECT id, kind, spec, revision, share, checked_at, refreshed_at, problem,
                        coalesce(jsonb_array_length(nodes), 0) AS node_count,
-                       coalesce(jsonb_array_length(rule_snapshot), jsonb_array_length(spec->'rules'), 0) AS rule_count
+                       CASE WHEN jsonb_typeof(rule_snapshot) = 'object' THEN greatest(
+                           jsonb_array_length(rule_snapshot->'mihomo'), jsonb_array_length(rule_snapshot->'surge')
+                       ) ELSE coalesce(jsonb_array_length(rule_snapshot), jsonb_array_length(spec->'rules'), 0)
+                       END AS rule_count
                 FROM documents ORDER BY lower(spec->>'name'), id
             """).fetchall()
 
@@ -87,6 +90,8 @@ class Store:
 
         def input_signature(data):
             if kind == "ruleset":
+                if pair := data.get("paired_import"):
+                    return pair["mihomo_url"], pair["surge_url"], pair["behavior"], pair["format"]
                 return data.get("url", ""), data.get("import_format") or data.get("behavior", "classical")
             return data["url"], data["text"], data["user_agent"] or "proxy-manager/1.0"
 
@@ -200,8 +205,11 @@ class Store:
                         OR (spec->>'url' <> '' AND checked_at + make_interval(mins => (spec->>'refresh_minutes')::int) <= now())
                     )
                 ) OR (
-                    kind = 'ruleset' AND spec->>'url' <> '' AND (spec->>'refresh_minutes')::int > 0
-                    AND (checked_at IS NULL OR checked_at + make_interval(mins => (spec->>'refresh_minutes')::int) <= now())
+                    kind = 'ruleset' AND (spec->>'url' <> '' OR spec->>'paired_import' IS NOT NULL)
+                    AND coalesce((spec->'paired_import'->>'refresh_minutes')::int, (spec->>'refresh_minutes')::int) > 0
+                    AND (checked_at IS NULL OR checked_at + make_interval(mins => coalesce(
+                        (spec->'paired_import'->>'refresh_minutes')::int, (spec->>'refresh_minutes')::int
+                    )) <= now())
                 )
                 ORDER BY checked_at NULLS FIRST LIMIT 12
             """, (PARSER_VERSION,)).fetchall()
@@ -217,12 +225,12 @@ class Store:
             if not row:
                 return "订阅已删除"
             kind, spec = row["kind"], row["spec"]
-            remote = bool(spec.get("url"))
+            remote = bool(spec.get("url") or spec.get("paired_import"))
             if kind != "source" and (kind != "ruleset" or not remote or rule_loader is None):
                 return "只有订阅和远程规则集可以刷新"
             version = PARSER_VERSION if kind == "source" else 0
             if scheduled:
-                minutes = spec["refresh_minutes"]
+                minutes = (spec.get("paired_import") or spec)["refresh_minutes"]
                 if remote and not minutes:
                     return None
                 if row["checked_at"] and row["parser_version"] >= version:

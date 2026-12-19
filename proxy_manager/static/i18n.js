@@ -9,6 +9,11 @@ const messages = {
   "手動維護": ["手动维护", "Manual"],
   "從 URL 匯入": ["从 URL 导入", "Import from URL"],
   "從 URL 引用": ["从 URL 引用", "Reference URL"],
+  "同時匯入 Mihomo 和 Surge": ["同时导入 Mihomo 和 Surge", "Import both Mihomo and Surge"],
+  "伺服器分別下載兩份規則，依客戶端寫入配置。": ["服务器分别下载两份规则，按客户端写入配置。", "The server downloads both rule sets and embeds each one in its client configuration."],
+  "正在檢查兩份規則能否匯入…": ["正在检查两份规则能否导入…", "Checking whether both rule sets can be imported…"],
+  "兩份規則都能匯入，且 Surge 包含全部 Mihomo 規則。改為從 URL 匯入？取消會保留引用。": ["两份规则都能导入，且 Surge 包含全部 Mihomo 规则。改为从 URL 导入？取消会保留引用。", "Both rule sets can be imported and Surge contains all Mihomo rules. Switch to URL import? Cancel keeps the URL references."],
+  "以下規則集暫時以 URL 引用：{names}": ["以下规则集暂时以 URL 引用：{names}", "These rule sets are currently referenced by URL: {names}"],
   "從 URL 引用 · 由客戶端更新": ["从 URL 引用 · 由客户端更新", "URL reference · Updated by clients"],
   "網址會寫入生成的配置，規則集由客戶端下載和更新。": ["地址会写入生成的配置，规则集由客户端下载和更新。", "The URLs are written into the generated profiles. Clients download and update the rule sets."],
   "Clash / Mihomo 規則集網址": ["Clash / Mihomo 规则集地址", "Clash / Mihomo rule set URL"],
@@ -211,6 +216,10 @@ const messages = {
 };
 
 const errors = {
+  "MRS 规则集请使用从 URL 引用": ["MRS 規則集請使用從 URL 引用", "Use a URL reference for MRS rule sets."],
+  "Mihomo 规则集内容与所选文件格式不符": ["Mihomo 規則集內容與所選檔案格式不符", "The Mihomo rule set does not match the selected file format."],
+  "Surge 规则集未包含全部 Mihomo 规则": ["Surge 規則集未包含全部 Mihomo 規則", "The Surge rule set is missing some Mihomo rules."],
+  "规则集尚未成功刷新": ["規則集尚未成功刷新", "The rule set has not refreshed successfully yet."],
   "规则集只能选择一种来源": ["規則集只能選擇一種來源", "Select only one source for the rule set."],
   "规则集引用地址不能包含反斜线": ["規則集引用網址不能含有反斜線", "A rule set URL cannot contain a backslash."],
   "Surge 规则集引用地址中的逗号和引号须使用百分号编码": ["Surge 規則集引用網址中的逗號和引號須使用百分號編碼", "Percent-encode commas and quotes in the Surge rule set URL."],

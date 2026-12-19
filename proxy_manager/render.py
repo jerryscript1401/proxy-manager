@@ -93,6 +93,9 @@ def dump_yaml(data):
 
 
 def ruleset_matches(ruleset, snapshot, target, skipped):
+    if ruleset.paired_import:
+        yield from (snapshot or {}).get(target, ())
+        return
     if not ruleset.url:
         yield from (rule.match for rule in ruleset.rules if scope_matches(rule, target))
         return
@@ -159,22 +162,32 @@ def profile_file(profile: Profile, nodes, rulesets, target, *, snapshots=None, r
     rules = []
     rule_providers = {}
     origins = []
-    imported_count = 0
     skipped = report["skipped"] if report is not None else None
     snapshots = snapshots or {}
+    # Reserve space for the existing URL imports. Paired imports can still
+    # fall back to their original URLs if the total exceeds the profile limit.
+    imported_count = sum(len(snapshots.get(route.ruleset) or ()) for route in profile.routes
+                         if route.ruleset and rulesets[route.ruleset].url)
+    if imported_count > MAX_IMPORTED_PROFILE_RULES:
+        raise ValueError("配置引用的远程规则超过 100000 条")
     for route in profile.routes:
         ruleset = rulesets[route.ruleset] if route.ruleset else None
-        if ruleset and ruleset.reference:
-            rules.append(reference_rule(route, ruleset.reference, target, rule_providers))
+        snapshot = snapshots.get(route.ruleset)
+        reference = ruleset.reference if ruleset else None
+        if ruleset and ruleset.paired_import:
+            size = len((snapshot or {}).get(target, ()))
+            if not size or imported_count + size > MAX_IMPORTED_PROFILE_RULES:
+                reference = ruleset.paired_import
+                if report is not None:
+                    report.setdefault("reference_fallbacks", set()).add(ruleset.name)
+            else:
+                imported_count += size
+        if reference:
+            rules.append(reference_rule(route, reference, target, rule_providers))
             if report is not None:
                 origins.append(ruleset.name)
             continue
         if ruleset:
-            snapshot = snapshots.get(route.ruleset)
-            if snapshot:
-                imported_count += len(snapshot)
-                if imported_count > MAX_IMPORTED_PROFILE_RULES:
-                    raise ValueError("配置引用的远程规则超过 100000 条")
             entries = ruleset_matches(ruleset, snapshot, target, skipped)
         else:
             entries = [route.rule.match] if scope_matches(route.rule, target) else []

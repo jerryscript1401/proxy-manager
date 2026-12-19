@@ -22,7 +22,7 @@ from pydantic import ValidationError
 
 from .backup import BACKUP_FORMAT, BACKUP_SCHEMA, MAX_BACKUP, read_backup
 from .fetch import download, source_url
-from .models import Kind, MODELS, Profile, RuleSet, Target
+from .models import Kind, MODELS, Profile, RuleReference, RuleSet, Target
 from .nodes import parse_nodes
 from .render import MAX_NODES, node_file, profile_file, rules_file, select_nodes
 from .rule_import import materialize_rules
@@ -202,6 +202,14 @@ def create_app(store=None, password=None, session_key=None, secure_cookie=None, 
     def documents():
         return store.list()
 
+    @app.post("/api/rulesets/inline-check", dependencies=protected)
+    async def inline_check(reference: RuleReference):
+        try:
+            await asyncio.to_thread(rule_loader, {"paired_import": reference.model_dump(mode="json")})
+        except ValueError:
+            return {"eligible": False}
+        return {"eligible": True}
+
     @app.get("/api/backup", dependencies=protected)
     def export_backup():
         response = JSONResponse(jsonable_encoder({
@@ -228,7 +236,7 @@ def create_app(store=None, password=None, session_key=None, secure_cookie=None, 
             error = exc.errors(include_url=False, include_input=False)[0]
             location = ".".join(map(str, error["loc"]))
             raise HTTPException(422, " · ".join(filter(None, [location, error["msg"]]))) from None
-        fetch = loader if kind == "source" else rule_loader if kind == "ruleset" and spec.url else None
+        fetch = loader if kind == "source" else rule_loader if kind == "ruleset" and (spec.url or spec.paired_import) else None
         document_id = await asyncio.to_thread(store.save, kind, spec, document_id, revision, fetch)
         return {"id": document_id, "problem": None}
 
@@ -264,6 +272,8 @@ def create_app(store=None, password=None, session_key=None, secure_cookie=None, 
             ruleset = RuleSet.model_validate(row["spec"])
             if ruleset.reference:
                 raise HTTPException(404, "链接无效或已撤销")
+            if ruleset.paired_import and not row["rule_snapshot"]:
+                raise HTTPException(503, "规则集尚未成功刷新")
             return rules_file(ruleset, target, row["rule_snapshot"], report["skipped"] if report else None), None
         if row["kind"] == "source":
             if row["refreshed_at"] is None:
@@ -276,7 +286,7 @@ def create_app(store=None, password=None, session_key=None, secure_cookie=None, 
                     if record["kind"] == "ruleset"}
         reserved = [group.name for group in profile.groups] + profile.extra_policies(target)
         nodes, unsupported, reasons = select_nodes(sources, target, reserved, profile.sort)
-        snapshots = {key: related[key]["rule_snapshot"] for key in rulesets if rulesets[key].url}
+        snapshots = {key: related[key]["rule_snapshot"] for key, spec in rulesets.items() if spec.url or spec.paired_import}
         body = profile_file(profile, nodes, rulesets, target, snapshots=snapshots, report=report)
         return body, (len(nodes), unsupported, reasons)
 
@@ -293,6 +303,7 @@ def create_app(store=None, password=None, session_key=None, secure_cookie=None, 
             "skipped_rules": [{"ruleset": name, "type": kind, "count": count}
                               for (name, kind), count in report["skipped"].items()],
             "rule_conflicts": report.get("conflicts"),
+            "reference_fallbacks": sorted(report.get("reference_fallbacks", ())),
         }
 
     @app.get("/s/{token}/{filename}")
