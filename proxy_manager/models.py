@@ -173,6 +173,27 @@ class Route(Model):
         return self
 
 
+FIELD_PATH = r"[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+|\[[0-9]{1,5}\])*"
+
+
+class DuplicateNodes(Model):
+    action: Literal["rename", "delete"] = "rename"
+    fields: list[Annotated[str, StringConstraints(pattern=f"^{FIELD_PATH}$", max_length=100)]] = Field(
+        default_factory=lambda: ["name"], min_length=1, max_length=10)
+    position: Literal["prefix", "suffix"] = "suffix"
+    digits: list[Annotated[str, StringConstraints(min_length=1, max_length=8)]] = Field(
+        default_factory=lambda: list("0123456789"), min_length=10, max_length=10)
+    separator: str = Field(default="-", max_length=20)
+
+    @model_validator(mode="after")
+    def check_number(self):
+        if len(set(self.digits)) != 10 or any(
+            char.isspace() or char in ",=[]:#|" for digit in self.digits for char in line_safe(digit)
+        ) or any(char in ",=[]:#|" for char in line_safe(self.separator)):
+            raise ValueError("请输入 10 个不同的数字符号，并使用有效的编号分隔符")
+        return self
+
+
 class Profile(Model):
     name: Name
     sources: list[UUID] = Field(default_factory=list, max_length=100)
@@ -180,6 +201,19 @@ class Profile(Model):
     routes: list[Route] = Field(default_factory=list, max_length=1000)
     fallback: Name = "DIRECT"
     sort: bool = False
+    sort_patterns: list[Annotated[str, StringConstraints(min_length=1, max_length=300)]] = Field(default_factory=list, max_length=30)
+    duplicate_nodes: DuplicateNodes | None = None
+
+    @field_validator("sort_patterns")
+    @classmethod
+    def check_sort_patterns(cls, patterns):
+        for pattern in patterns:
+            try:
+                rename_pattern(line_safe(pattern))
+            except ValueError:
+                raise ValueError("节点排序的正则表达式无效") from None
+        return patterns
+
     raw_surge: str = Field(default="", max_length=128 * 1024)
     raw_mihomo: str = Field(default="", max_length=128 * 1024)
 
@@ -265,6 +299,7 @@ class RuleSet(Model):
     import_format: Literal["auto", "mihomo", "surge"] | None = None
     refresh_minutes: int = Field(default=60, ge=0, le=10080)
     reference: RuleReference | None = Field(default=None, exclude_if=lambda value: value is None)
+    auto_merge: bool = False
     paired_import: RuleReference | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
@@ -272,7 +307,9 @@ class RuleSet(Model):
         if (self.reference and (self.paired_import or self.url or self.rules)
                 or self.paired_import and (self.url or self.rules)):
             raise ValueError("规则集只能选择一种来源")
-        if self.paired_import and self.paired_import.format == "mrs":
+        if self.auto_merge and not self.paired_import:
+            raise ValueError("自动合并需要规则集引用地址")
+        if self.paired_import and self.paired_import.format == "mrs" and not self.auto_merge:
             raise ValueError("MRS 规则集请使用从 URL 引用")
         if self.url:
             source_url(self.url)

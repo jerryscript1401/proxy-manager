@@ -7,6 +7,7 @@ import yaml
 
 from .ech import ECHLookup
 from .models import BUILTINS, Profile, Source
+from .node_order import duplicate_key, finish_nodes
 from .nodes import surge_conversion
 from .raw import merge_mihomo, merge_surge, surge_sections
 from .rename import rename_pattern, renamed_node
@@ -29,8 +30,9 @@ def safe_name(name):
     return "".join("_" if char in ",=[]:#|" or ord(char) < 32 else char for char in name).strip() or "Node"
 
 
-def select_nodes(source_rows, target, reserved=(), sort=False):
+def select_nodes(source_rows, target, reserved=(), sort=False, *, patterns=(), duplicates=None):
     nodes = {}
+    result = []
     occupied = {name.casefold() for name in BUILTINS | set(reserved)}
     unsupported = Counter()
     reasons = {}
@@ -55,23 +57,20 @@ def select_nodes(source_rows, target, reserved=(), sort=False):
                     reasons.setdefault(kind, Counter())[reason] += 1
                 continue
             name = safe_name(renamed_node(original, source, replacements))
-            identity = yaml.safe_dump({k: v for k, v in value.items() if k != "name"}, sort_keys=True) if target == "mihomo" else value
-            if identity in nodes:
-                nodes[identity]["origins"].append((row["id"], original))
-                continue
-            candidate = name
-            i = 2
-            while candidate.casefold() in occupied:
-                candidate = f"{name} ({i})"
-                i += 1
-            occupied.add(candidate.casefold())
-            nodes[identity] = {"name": candidate, "value": value, "origins": [(row["id"], original)]}
-            if len(nodes) > MAX_NODES:
+            origins = [(row["id"], original)]
+            item = {"name": name, "value": value, "origins": origins}
+            if duplicates:
+                item["duplicate_key"] = duplicate_key(name, node.get("mihomo") or {}, duplicates.fields)
+            else:
+                identity = yaml.safe_dump({k: v for k, v in value.items() if k != "name"}, sort_keys=True) if target == "mihomo" else value
+                if identity in nodes:
+                    nodes[identity]["origins"].extend(origins)
+                    continue
+                nodes[identity] = item
+            result.append(item)
+            if len(result) > MAX_NODES:
                 raise ValueError("选中的订阅节点过多")
-    result = list(nodes.values())
-    if sort:
-        result.sort(key=lambda item: item["name"].casefold())
-    return result, unsupported, reasons
+    return finish_nodes(result, occupied, sort, patterns, duplicates), unsupported, reasons
 
 
 def scope_matches(rule, target):
