@@ -1,6 +1,8 @@
 import os
 import unittest
 from uuid import UUID
+from urllib.error import HTTPError
+from urllib.request import HTTPRedirectHandler, build_opener
 
 import yaml
 
@@ -86,6 +88,68 @@ class RuleProviders(unittest.TestCase):
 
 @unittest.skipUnless(os.getenv("DATABASE_URL"), "requires PostgreSQL")
 class RemoteRulesHTTP(unittest.TestCase):
+    def test_referenced_urls_are_rendered_in_place_without_fetching(self):
+        client = Client()
+        client.wait()
+        client.login()
+        store = Store(os.environ["DATABASE_URL"])
+        spec = RuleSet(name="Large referenced rule set", url="https://files.example.invalid/import.yaml",
+                       refresh_minutes=0, import_format="mihomo")
+        rule_id = store.save("ruleset", spec, loader=lambda _: ["DOMAIN,old.example.org"])
+        self.addCleanup(store.delete, rule_id, 2)
+        mihomo_url = "https://files.example.invalid/mihomo.yaml"
+        surge_url = "https://files.example.invalid/surge.list?source=proxy-rule"
+        ref = {"mihomo_url": mihomo_url, "surge_url": surge_url, "refresh_minutes": 1440}
+        client.request(f"/api/documents/ruleset/{rule_id}?revision=1", 200, "PUT", {
+            "name": spec.name, "reference": ref,
+        })
+        row, _ = store.export(document_id=rule_id)
+        self.assertIsNone(row["rule_snapshot"])
+        self.assertNotIn(rule_id, {item["id"] for item in store.due()})
+
+        profile_id = client.request("/api/documents/profile", 201, "POST", {
+            "name": "Referenced URL profile",
+            "routes": [
+                {"rule": {"match": "DOMAIN,first.example.org"}, "policy": "DIRECT"},
+                {"ruleset": str(rule_id), "policy": "REJECT", "no_resolve": True},
+                {"rule": {"match": "DOMAIN,next.example.org"}, "policy": "DIRECT"},
+                {"ruleset": str(rule_id), "policy": "DIRECT"},
+            ],
+        })["id"]
+        self.addCleanup(store.delete, UUID(profile_id), 1)
+        path = f"/api/documents/{profile_id}"
+        rendered = yaml.safe_load(client.request(path + "/preview/mihomo")["text"])
+        provider, = rendered["rule-providers"]
+        self.assertEqual(rendered["rule-providers"][provider], {
+            "type": "http", "behavior": "classical", "format": "yaml", "interval": 86400,
+            "url": mihomo_url, "path": f"./rule-providers/{provider}.yaml",
+        })
+        self.assertEqual(rendered["rules"], [
+            "DOMAIN,first.example.org,DIRECT", f"RULE-SET,{provider},REJECT,no-resolve",
+            "DOMAIN,next.example.org,DIRECT", f"RULE-SET,{provider},DIRECT", "MATCH,DIRECT",
+        ])
+        surge = client.request(path + "/preview/surge")["text"].split("[Rule]\n", 1)[1]
+        self.assertEqual(surge.splitlines(), [
+            "DOMAIN,first.example.org,DIRECT", f"RULE-SET,{surge_url},REJECT,update-interval=86400,no-resolve",
+            "DOMAIN,next.example.org,DIRECT", f"RULE-SET,{surge_url},DIRECT,update-interval=86400", "FINAL,DIRECT",
+        ])
+        backup = client.request("/api/backup")
+        document = next(item for item in backup["documents"] if item["id"] == str(rule_id))
+        self.assertEqual(document["spec"]["reference"]["mihomo_url"], mihomo_url)
+        self.assertIsNone(document["snapshot"])
+
+        class NoRedirect(HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                return None
+
+        token = client.request(f"/api/documents/{rule_id}/share/rotate", 200, "PUT")["share"]
+        for filename, expected in (("mihomo.yaml", mihomo_url), ("surge.list", surge_url)):
+            with self.assertRaises(HTTPError) as redirect:
+                build_opener(NoRedirect()).open(f"{client.base}/s/{token}/{filename}", timeout=10)
+            with redirect.exception as response:
+                self.assertEqual(response.status, 307)
+                self.assertEqual(response.headers["Location"], expected)
+
     def test_large_surge_file_is_served_as_a_mihomo_provider(self):
         client = Client()
         client.wait()

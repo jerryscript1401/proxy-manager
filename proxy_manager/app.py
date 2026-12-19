@@ -15,7 +15,7 @@ from uuid import UUID
 import psycopg
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.encoders import jsonable_encoder
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from itsdangerous import BadData, URLSafeTimedSerializer
 from pydantic import ValidationError
@@ -262,6 +262,8 @@ def create_app(store=None, password=None, session_key=None, secure_cookie=None, 
             raise HTTPException(404, "链接无效或已撤销")
         if row["kind"] == "ruleset":
             ruleset = RuleSet.model_validate(row["spec"])
+            if ruleset.reference:
+                return getattr(ruleset.reference, f"{target}_url") + "\n", None
             return rules_file(ruleset, target, row["rule_snapshot"], report["skipped"] if report else None), None
         if row["kind"] == "source":
             if row["refreshed_at"] is None:
@@ -299,6 +301,8 @@ def create_app(store=None, password=None, session_key=None, secure_cookie=None, 
         if not row or filename not in EXTENSIONS[row["kind"]].values():
             raise HTTPException(404, "链接无效或已撤销")
         target = filename.split(".")[0]
+        if row["kind"] == "ruleset" and row["spec"].get("reference"):
+            return RedirectResponse(row["spec"]["reference"][f"{target}_url"])
         body, _ = generate(row, related, target)
         managed_origin = request.query_params.get("managed")
         if row["kind"] == "profile" and target == "surge" and managed_origin is not None:

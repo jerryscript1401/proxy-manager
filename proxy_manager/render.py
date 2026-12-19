@@ -116,6 +116,24 @@ def node_file(nodes, target):
     return "\n".join(f'{item["name"]} = {item["value"]}' for item in nodes) + "\n"
 
 
+def reference_rule(route, reference, target, providers):
+    interval = reference.refresh_minutes * 60
+    if target == "surge":
+        parts = ["RULE-SET", reference.surge_url, route.policy, f"update-interval={interval}"]
+    else:
+        name = f"proxy-manager-{route.ruleset}"
+        extension = "list" if reference.format == "text" else reference.format
+        providers[name] = {
+            "type": "http", "url": reference.mihomo_url, "interval": interval,
+            "behavior": reference.behavior, "format": reference.format,
+            "path": f"./rule-providers/{name}.{extension}",
+        }
+        parts = ["RULE-SET", name, route.policy]
+    if route.no_resolve:
+        parts.append("no-resolve")
+    return ",".join(parts)
+
+
 def profile_file(profile: Profile, nodes, rulesets, target, *, snapshots=None, report=None):
     groups = []
     for group in profile.groups:
@@ -139,12 +157,18 @@ def profile_file(profile: Profile, nodes, rulesets, target, *, snapshots=None, r
             members.append("DIRECT")
         groups.append((group, members))
     rules = []
+    rule_providers = {}
     origins = []
     imported_count = 0
     skipped = report["skipped"] if report is not None else None
     snapshots = snapshots or {}
     for route in profile.routes:
         ruleset = rulesets[route.ruleset] if route.ruleset else None
+        if ruleset and ruleset.reference:
+            rules.append(reference_rule(route, ruleset.reference, target, rule_providers))
+            if report is not None:
+                origins.append(ruleset.name)
+            continue
         if ruleset:
             snapshot = snapshots.get(route.ruleset)
             if snapshot:
@@ -184,6 +208,8 @@ def profile_file(profile: Profile, nodes, rulesets, target, *, snapshots=None, r
         }
         if providers:
             config["proxy-providers"] = providers
+        if rule_providers:
+            config["rule-providers"] = rule_providers
         config = merge_mihomo(config, profile.raw_mihomo, profile.fallback)
         if report is not None:
             report["conflicts"] = find_rule_conflicts(config["rules"], origins)
