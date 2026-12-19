@@ -1,8 +1,6 @@
 import os
 import unittest
 from uuid import UUID
-from urllib.error import HTTPError
-from urllib.request import HTTPRedirectHandler, build_opener
 
 import yaml
 
@@ -97,6 +95,11 @@ class RemoteRulesHTTP(unittest.TestCase):
                        refresh_minutes=0, import_format="mihomo")
         rule_id = store.save("ruleset", spec, loader=lambda _: ["DOMAIN,old.example.org"])
         self.addCleanup(store.delete, rule_id, 2)
+        ruleset_path = f"/api/documents/{rule_id}"
+        token = client.request(ruleset_path + "/share/rotate", 200, "PUT")["share"]
+        self.assertEqual(yaml.safe_load(Client().request(f"/s/{token}/mihomo.yaml")), {
+            "payload": ["DOMAIN,old.example.org"],
+        })
         mihomo_url = "https://files.example.invalid/mihomo.yaml"
         surge_url = "https://files.example.invalid/surge.list?source=proxy-rule"
         ref = {"mihomo_url": mihomo_url, "surge_url": surge_url, "refresh_minutes": 1440}
@@ -105,7 +108,16 @@ class RemoteRulesHTTP(unittest.TestCase):
         })
         row, _ = store.export(document_id=rule_id)
         self.assertIsNone(row["rule_snapshot"])
+        self.assertIsNone(row["share"])
         self.assertNotIn(rule_id, {item["id"] for item in store.due()})
+
+        # Older testing builds could have stored a token on a reference.
+        with store.connection() as conn:
+            conn.execute("UPDATE documents SET share = %s WHERE id = %s", (UUID(token), rule_id))
+        client.request(ruleset_path + "/share/rotate", 404, "PUT")
+        for target, extension in (("mihomo", "yaml"), ("surge", "list")):
+            client.request(ruleset_path + "/preview/" + target, 404)
+            Client().request(f"/s/{token}/{target}.{extension}", 404)
 
         profile_id = client.request("/api/documents/profile", 201, "POST", {
             "name": "Referenced URL profile",
@@ -133,22 +145,13 @@ class RemoteRulesHTTP(unittest.TestCase):
             "DOMAIN,first.example.org,DIRECT", f"RULE-SET,{surge_url},REJECT,update-interval=86400,no-resolve",
             "DOMAIN,next.example.org,DIRECT", f"RULE-SET,{surge_url},DIRECT,update-interval=86400", "FINAL,DIRECT",
         ])
+        profile_token = client.request(path + "/share/rotate", 200, "PUT")["share"]
+        self.assertEqual(yaml.safe_load(Client().request(f"/s/{profile_token}/mihomo.yaml")), rendered)
+        self.assertIn(f"RULE-SET,{surge_url}", Client().request(f"/s/{profile_token}/surge.conf"))
         backup = client.request("/api/backup")
         document = next(item for item in backup["documents"] if item["id"] == str(rule_id))
         self.assertEqual(document["spec"]["reference"]["mihomo_url"], mihomo_url)
         self.assertIsNone(document["snapshot"])
-
-        class NoRedirect(HTTPRedirectHandler):
-            def redirect_request(self, req, fp, code, msg, headers, newurl):
-                return None
-
-        token = client.request(f"/api/documents/{rule_id}/share/rotate", 200, "PUT")["share"]
-        for filename, expected in (("mihomo.yaml", mihomo_url), ("surge.list", surge_url)):
-            with self.assertRaises(HTTPError) as redirect:
-                build_opener(NoRedirect()).open(f"{client.base}/s/{token}/{filename}", timeout=10)
-            with redirect.exception as response:
-                self.assertEqual(response.status, 307)
-                self.assertEqual(response.headers["Location"], expected)
 
     def test_large_surge_file_is_served_as_a_mihomo_provider(self):
         client = Client()

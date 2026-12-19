@@ -133,7 +133,12 @@ class Store:
                                          refreshed_at = NULL, problem = NULL, parser_version = 0
                     WHERE id = %s
                 """, (document_id,))
-            conn.execute("UPDATE documents SET spec = %s, revision = revision + 1 WHERE id = %s", (data, document_id))
+            clear_share = kind == "ruleset" and bool(payload.get("reference") or current["spec"].get("reference"))
+            conn.execute("""
+                UPDATE documents SET spec = %s, revision = revision + 1,
+                                     share = CASE WHEN %s THEN NULL ELSE share END
+                WHERE id = %s
+            """, (data, clear_share, document_id))
             if snapshot is not None:
                 self.save_snapshot(conn, document_id, kind, snapshot)
             return document_id
@@ -164,10 +169,11 @@ class Store:
 
     def share(self, document_id, enabled):
         with self.connection() as conn:
-            return conn.execute(
-                "UPDATE documents SET share = %s WHERE id = %s RETURNING share",
-                (uuid4() if enabled else None, document_id)
-            ).fetchone()
+            return conn.execute("""
+                UPDATE documents SET share = %s
+                WHERE id = %s AND (NOT %s OR kind <> 'ruleset' OR (spec->>'reference') IS NULL)
+                RETURNING share
+            """, (uuid4() if enabled else None, document_id, enabled)).fetchone()
 
     def export(self, document_id=None, share=None):
         with self.connection() as conn:

@@ -223,7 +223,8 @@ function subtitle(doc) {
 }
 
 function documentCard(doc) {
-  const actions = div("toolbar", button(t("編輯"), () => edit(doc)), button(t("預覽與連結"), () => exportsPanel(doc)));
+  const actions = div("toolbar", button(t("編輯"), () => edit(doc)),
+    doc.spec.reference ? null : button(t("預覽與連結"), () => exportsPanel(doc)));
   if (doc.kind === "source" || (doc.kind === "ruleset" && doc.spec.url)) actions.append(button(t("刷新"), async event => {
     await busy(event.currentTarget, async () => {
       const {problem} = await api(`/documents/${doc.id}/refresh`, "POST");
@@ -713,11 +714,11 @@ function exportsPanel(doc) {
             element("li", {}, `${row.ruleset} · ${row.type} (${row.count})`)))) : null,
         ruleConflictPanel(data.rule_conflicts),
         element("pre", {}, data.text),
-        ...(doc.spec.reference ? [] : [div("toolbar", button(t("下載檔案"), () => {
+        div("toolbar", button(t("下載檔案"), () => {
           const url = URL.createObjectURL(new Blob([data.text], {type: "text/plain;charset=utf-8"}));
           element("a", {href: url, download: filename(doc.kind, target)}).click();
           setTimeout(() => URL.revokeObjectURL(url), 500);
-        }))]),
+        })),
       );
     });
   }))), body);
