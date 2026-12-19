@@ -233,6 +233,30 @@ class Profile(Model):
             visit(name)
 
 
+class RuleReference(Model):
+    mihomo_url: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4096)]
+    surge_url: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4096)]
+    behavior: Literal["classical", "domain", "ipcidr"] = "classical"
+    format: Literal["yaml", "text", "mrs"] = "yaml"
+    refresh_minutes: int = Field(default=1440, ge=5, le=10080)
+
+    @field_validator("mihomo_url", "surge_url")
+    @classmethod
+    def reference_url(cls, value):
+        source_url(line_safe(value))
+        if "\\" in value:
+            raise ValueError("规则集引用地址不能包含反斜线")
+        return value
+
+    @model_validator(mode="after")
+    def check_reference(self):
+        if any(char in self.surge_url for char in ',"'):
+            raise ValueError("Surge 规则集引用地址中的逗号和引号须使用百分号编码")
+        if self.format == "mrs" and self.behavior == "classical":
+            raise ValueError("Mihomo 的 MRS 格式仅支持 domain 或 ipcidr")
+        return self
+
+
 class RuleSet(Model):
     name: Name
     rules: list[Rule] = Field(default_factory=list, max_length=2000)
@@ -240,9 +264,12 @@ class RuleSet(Model):
     behavior: Literal["classical", "domain", "ipcidr"] = "classical"
     import_format: Literal["auto", "mihomo", "surge"] | None = None
     refresh_minutes: int = Field(default=60, ge=0, le=10080)
+    reference: RuleReference | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def check_ruleset(self):
+        if self.reference and (self.url or self.rules):
+            raise ValueError("规则集只能选择一种来源")
         if self.url:
             source_url(self.url)
             if self.rules:

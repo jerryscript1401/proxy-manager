@@ -56,6 +56,9 @@ main { width: min(75rem, 100%); margin: 0 auto; padding: clamp(1rem, 4vw, 3.25re
 .heading, .row, .toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .65rem; }
 .heading { margin: .25rem 0 1.45rem; gap: 1rem; }
 .heading p { margin-top: .45rem; }
+.backup { margin-bottom: 1rem; }
+.backup a { color: var(--accent-dark); }
+.backup .toolbar { align-items: end; }
 .toolbar { justify-content: flex-start; }
 .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(13rem, 100%), 1fr)); gap: .8rem; }
 .item { padding: .9rem 1.1rem; }
@@ -63,6 +66,7 @@ main { width: min(75rem, 100%); margin: 0 auto; padding: clamp(1rem, 4vw, 3.25re
 article.editor-row { border: 1px solid var(--border); border-radius: .7rem; padding: .75rem; display: grid; gap: .7rem; min-width: 0; }
 .editor-row .row { justify-content: flex-end; }
 fieldset { margin: 0; min-width: 0; border: 1px solid var(--border); border-radius: .65rem; padding: .65rem .8rem; }
+.rule-source { border: 0; padding: 0; }
 legend { padding: 0 .25rem; color: var(--muted); }
 .checklist { display: flex; flex-wrap: wrap; gap: .45rem 1rem; }
 details summary { cursor: pointer; }

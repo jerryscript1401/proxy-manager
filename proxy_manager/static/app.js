@@ -116,7 +116,7 @@ function report(message) {
 async function api(path, method = "GET", payload) {
   const response = await fetch("/api" + path, {
     method, headers: { "X-Proxy-Manager": "1", ...(payload === undefined ? {} : {"Content-Type": "application/json"}) },
-    body: payload === undefined ? undefined : JSON.stringify(payload),
+    body: payload === undefined || payload instanceof Blob ? payload : JSON.stringify(payload),
   });
   if (!response.ok) {
     if (response.status === 401 && path !== "/login") showLogin();
@@ -185,12 +185,32 @@ function showList() {
     profile: "建立第一份配置並加入策略組和路由規則。", ruleset: "新增規則集，集中管理會重複使用的規則。"};
   main.replaceChildren(
     div("heading", div("", element("h1", {}, t(title)), p(t(description))), button(t(add), () => edit(), "primary")),
+    ...(section === "profile" ? [backupPanel()] : []),
     div("stack", rows.length ? rows.map(documentCard) : div("panel empty", p(t(empty[section])))),
   );
 }
 
+function backupPanel() {
+  const file = input("", {type: "file", accept: ".json,application/json"});
+  const restore = button(t("恢復備份"), async event => {
+    await busy(event.currentTarget, async () => {
+      const result = await api("/backup", "POST", file.files[0]);
+      await load();
+      showList();
+      report(t("已恢復 {restored} 項，跳過 {skipped} 項相同的項目。", result));
+    });
+  });
+  restore.disabled = true;
+  file.addEventListener("change", () => { restore.disabled = !file.files.length; });
+  return div("panel backup", element("h2", {}, t("備份與恢復")),
+    p(t("備份含有訂閱網址和節點憑證，請妥善保存。")),
+    div("toolbar", element("a", {href: "/api/backup", download: "proxy-manager-backup.json"}, t("匯出備份"))),
+    div("toolbar", field(t("選擇備份檔案"), file), restore));
+}
+
 function subtitle(doc) {
   if (doc.kind === "ruleset") {
+    if (doc.spec.reference) return t("從 URL 引用 · 由客戶端更新");
     const count = t("{count} 條規則", {count: doc.rule_count});
     const updated = doc.refreshed_at ? t("更新於 {date}", {date: new Date(doc.refreshed_at).toLocaleString(language)}) : t("等待首次更新");
     return doc.spec.url ? `${count} · ${updated}` : count;
@@ -203,7 +223,8 @@ function subtitle(doc) {
 }
 
 function documentCard(doc) {
-  const actions = div("toolbar", button(t("編輯"), () => edit(doc)), button(t("預覽與連結"), () => exportsPanel(doc)));
+  const actions = div("toolbar", button(t("編輯"), () => edit(doc)),
+    doc.spec.reference ? null : button(t("預覽與連結"), () => exportsPanel(doc)));
   if (doc.kind === "source" || (doc.kind === "ruleset" && doc.spec.url)) actions.append(button(t("刷新"), async event => {
     await busy(event.currentTarget, async () => {
       const {problem} = await api(`/documents/${doc.id}/refresh`, "POST");
@@ -350,7 +371,8 @@ function repeat(list, factory, addedText, fallback, onChange = () => {}) {
 }
 
 function rulesetEditor(spec = {rules: []}) {
-  const mode = select([["manual", t("手動維護")], ["remote", t("從 URL 匯入")]], spec.url ? "remote" : "manual");
+  const initialMode = spec.reference ? "reference" : spec.url ? "remote" : "manual";
+  const mode = select([["manual", t("手動維護")], ["remote", t("從 URL 匯入")], ["reference", t("從 URL 引用")]], initialMode);
   const url = input(spec.url || "", {type: "url", placeholder: "https://raw.githubusercontent.com/…", maxLength: 4096});
   const legacyMihomo = spec.url && !spec.import_format;
   const format = select([["auto", t("自動辨識")], ["mihomo", "Mihomo"], ["surge", "Surge"]],
@@ -371,26 +393,43 @@ function rulesetEditor(spec = {rules: []}) {
         rules.add(lines.map(match => ({scope: scope.value, match})));
         pasted.value = "";
       }))));
-  const manual = div("stack", rules.node, batch);
-  const remote = div("stack",
+  const manual = element("fieldset", {class: "stack rule-source"}, rules.node, batch);
+  const remote = element("fieldset", {class: "stack rule-source"},
     field(t("規則集網址"), url, t("伺服器定時拉取並將規則寫入配置，客戶端只更新配置訂閱。")),
     div("fields", field(t("匯入格式"), format),
       field(t("刷新間隔（分鐘）"), interval, t("填 0 只手動刷新，或輸入至少 5 分鐘。"))));
+  const ref = spec.reference || {};
+  const addressOptions = {type: "url", required: true, maxLength: 4096};
+  const mihomo = input(ref.mihomo_url || "", addressOptions);
+  const surge = input(ref.surge_url || "", addressOptions);
+  const behavior = select(strings(["classical", "domain", "ipcidr"]), ref.behavior ?? "classical");
+  const providerFormat = select(strings(["yaml", "text", "mrs"]), ref.format ?? "yaml");
+  const clientInterval = input(ref.refresh_minutes ?? 1440, {type: "number", min: 5, max: 10080, required: true});
+  const reference = element("fieldset", {class: "stack rule-source"},
+    p(t("網址會寫入生成的配置，規則集由客戶端下載和更新。")),
+    field(t("Clash / Mihomo 規則集網址"), mihomo), field(t("Surge 規則集網址"), surge),
+    div("fields", field(t("Mihomo 規則類型"), behavior), field(t("Mihomo 檔案格式"), providerFormat),
+      field(t("客戶端更新間隔（分鐘）"), clientInterval)));
   function display() {
-    const importing = mode.value === "remote";
-    manual.hidden = importing;
-    remote.hidden = !importing;
-    url.required = importing;
-    url.disabled = !importing;
-    format.disabled = !importing;
-    interval.disabled = !importing;
+    for (const [key, panel] of Object.entries({manual, remote, reference})) {
+      panel.hidden = panel.disabled = mode.value !== key;
+    }
+    const mrs = providerFormat.querySelector('option[value="mrs"]');
+    mrs.disabled = behavior.value === "classical";
+    if (mrs.disabled && providerFormat.value === "mrs") providerFormat.value = "yaml";
   }
+  url.required = true;
   display();
   mode.addEventListener("change", display);
+  behavior.addEventListener("change", display);
   return {
-    node: div("panel stack", element("h2", {}, t("規則")), field(t("規則集來源"), mode), remote, manual),
+    node: div("panel stack", element("h2", {}, t("規則")), field(t("規則集來源"), mode), remote, manual, reference),
     value: () => {
       if (mode.value === "manual") return {rules: rules.values()};
+      if (mode.value === "reference") return {reference: {
+        mihomo_url: mihomo.value.trim(), surge_url: surge.value.trim(), behavior: behavior.value,
+        format: providerFormat.value, refresh_minutes: Number(clientInterval.value),
+      }};
       const address = url.value.trim();
       const parser = legacyMihomo && address === spec.url && format.value === "mihomo"
         ? {behavior: spec.behavior ?? "classical"}

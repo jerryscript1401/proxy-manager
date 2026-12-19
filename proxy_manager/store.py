@@ -5,7 +5,7 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-from .models import Profile
+from .models import MODELS, Profile
 from .nodes import PARSER_VERSION
 
 
@@ -47,6 +47,39 @@ class Store:
                        coalesce(jsonb_array_length(rule_snapshot), jsonb_array_length(spec->'rules'), 0) AS rule_count
                 FROM documents ORDER BY lower(spec->>'name'), id
             """).fetchall()
+
+    def backup_documents(self):
+        with self.connection() as conn:
+            return conn.execute("""
+                SELECT id, kind, spec, coalesce(nodes, rule_snapshot) AS snapshot, refreshed_at, parser_version
+                FROM documents ORDER BY id
+            """).fetchall()
+
+    def restore_backup(self, documents):
+        with self.connection() as conn:
+            conn.execute("SELECT pg_advisory_xact_lock(318220322)")
+            existing = {row["id"]: row for row in conn.execute(
+                "SELECT id, kind, spec FROM documents WHERE id = ANY(%s)", ([doc.id for doc in documents],)
+            ).fetchall()}
+            new = []
+            for doc in documents:
+                row = existing.get(doc.id)
+                if row is None:
+                    new.append(doc)
+                elif (row["kind"] != doc.kind
+                      or MODELS[doc.kind].model_validate(row["spec"]).model_dump(mode="json") != doc.spec):
+                    raise ValueError("备份与现有项目发生冲突，未恢复任何项目")
+            with conn.cursor() as cursor:
+                cursor.executemany("""
+                    INSERT INTO documents (id, kind, spec, nodes, rule_snapshot, refreshed_at, checked_at, parser_version)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                """, [(
+                    doc.id, doc.kind, Jsonb(doc.spec),
+                    Jsonb(doc.snapshot) if doc.kind == "source" and doc.snapshot is not None else None,
+                    Jsonb(doc.snapshot) if doc.kind == "ruleset" and doc.snapshot is not None else None,
+                    doc.refreshed_at, doc.refreshed_at, doc.parser_version,
+                ) for doc in new])
+            return {"restored": len(new), "skipped": len(existing)}
 
     def save(self, kind, spec, document_id=None, revision=None, loader=None):
         # Network I/O happens before the write transaction, so failed fetches never create drafts.
@@ -100,7 +133,12 @@ class Store:
                                          refreshed_at = NULL, problem = NULL, parser_version = 0
                     WHERE id = %s
                 """, (document_id,))
-            conn.execute("UPDATE documents SET spec = %s, revision = revision + 1 WHERE id = %s", (data, document_id))
+            clear_share = kind == "ruleset" and bool(payload.get("reference") or current["spec"].get("reference"))
+            conn.execute("""
+                UPDATE documents SET spec = %s, revision = revision + 1,
+                                     share = CASE WHEN %s THEN NULL ELSE share END
+                WHERE id = %s
+            """, (data, clear_share, document_id))
             if snapshot is not None:
                 self.save_snapshot(conn, document_id, kind, snapshot)
             return document_id
@@ -131,10 +169,11 @@ class Store:
 
     def share(self, document_id, enabled):
         with self.connection() as conn:
-            return conn.execute(
-                "UPDATE documents SET share = %s WHERE id = %s RETURNING share",
-                (uuid4() if enabled else None, document_id)
-            ).fetchone()
+            return conn.execute("""
+                UPDATE documents SET share = %s
+                WHERE id = %s AND (NOT %s OR kind <> 'ruleset' OR (spec->>'reference') IS NULL)
+                RETURNING share
+            """, (uuid4() if enabled else None, document_id, enabled)).fetchone()
 
     def export(self, document_id=None, share=None):
         with self.connection() as conn:
