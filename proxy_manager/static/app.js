@@ -222,8 +222,28 @@ function subtitle(doc) {
   return t("{count} 個節點 · {updated}", {count: doc.node_count, updated});
 }
 
+async function duplicateProfile(doc, control) {
+  await busy(control, async () => {
+    const names = new Set(documents.filter(item => item.kind === "profile").map(item => item.spec.name));
+    let name, number = 1;
+    do {
+      const suffix = ` (${t("副本")}${number > 1 ? ` ${number}` : ""})`;
+      // The edit field has a 100 UTF-16 code unit limit. Keep characters intact.
+      const prefix = doc.spec.name.slice(0, 100 - suffix.length).replace(/[\uD800-\uDBFF]$/, "").trimEnd();
+      name = prefix + suffix;
+      number++;
+    } while (names.has(name));
+    const {id} = await api("/documents/profile", "POST", {...doc.spec, name});
+    await load();
+    const copy = documents.find(item => item.id === id);
+    if (control.isConnected && copy) edit(copy);
+    report(t("已複製配置"));
+  });
+}
+
 function documentCard(doc) {
   const actions = div("toolbar", button(t("編輯"), () => edit(doc)),
+    doc.kind === "profile" ? button(t("複製配置"), event => duplicateProfile(doc, event.currentTarget)) : null,
     doc.spec.reference ? null : button(t("預覽與連結"), () => exportsPanel(doc)));
   if (doc.kind === "source" || (doc.kind === "ruleset" && (doc.spec.url || doc.spec.paired_import))) actions.append(button(t("刷新"), async event => {
     await busy(event.currentTarget, async () => {
