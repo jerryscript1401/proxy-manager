@@ -21,6 +21,7 @@ from itsdangerous import BadData, URLSafeTimedSerializer
 from pydantic import ValidationError
 
 from .backup import BACKUP_FORMAT, BACKUP_SCHEMA, MAX_BACKUP, read_backup
+from .debug_export import debug_profile
 from .fetch import download, source_url
 from .models import Kind, MODELS, Profile, RuleReference, RuleSet, Target
 from .nodes import parse_nodes
@@ -272,7 +273,7 @@ def create_app(store=None, password=None, session_key=None, secure_cookie=None, 
             ruleset = RuleSet.model_validate(row["spec"])
             if ruleset.reference:
                 raise HTTPException(404, "链接无效或已撤销")
-            if ruleset.paired_import and not row["rule_snapshot"]:
+            if ruleset.paired_import and not (row["rule_snapshot"] or {}).get(target):
                 raise HTTPException(503, "规则集尚未成功刷新")
             return rules_file(ruleset, target, row["rule_snapshot"], report["skipped"] if report else None), None
         if row["kind"] == "source":
@@ -285,7 +286,9 @@ def create_app(store=None, password=None, session_key=None, secure_cookie=None, 
         rulesets = {key: RuleSet.model_validate(record["spec"]) for key, record in related.items()
                     if record["kind"] == "ruleset"}
         reserved = [group.name for group in profile.groups] + profile.extra_policies(target)
-        nodes, unsupported, reasons = select_nodes(sources, target, reserved, profile.sort)
+        nodes, unsupported, reasons = select_nodes(
+            sources, target, reserved, profile.sort, patterns=profile.sort_patterns, duplicates=profile.duplicate_nodes
+        )
         snapshots = {key: related[key]["rule_snapshot"] for key, spec in rulesets.items() if spec.url or spec.paired_import}
         body = profile_file(profile, nodes, rulesets, target, snapshots=snapshots, report=report)
         return body, (len(nodes), unsupported, reasons)
@@ -305,6 +308,14 @@ def create_app(store=None, password=None, session_key=None, secure_cookie=None, 
             "rule_conflicts": report.get("conflicts"),
             "reference_fallbacks": sorted(report.get("reference_fallbacks", ())),
         }
+
+    @app.get("/api/documents/{document_id}/debug/{target}", dependencies=protected)
+    def debug(document_id: UUID, target: Target):
+        row, related = store.export(document_id=document_id)
+        if not row or row["kind"] != "profile":
+            raise HTTPException(404, "配置不存在")
+        body, _ = generate(row, related, target)
+        return {"text": debug_profile(body, target)}
 
     @app.get("/s/{token}/{filename}")
     def public_export(request: Request, token: UUID, filename: str):

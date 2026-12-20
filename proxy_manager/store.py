@@ -91,11 +91,12 @@ class Store:
         def input_signature(data):
             if kind == "ruleset":
                 if pair := data.get("paired_import"):
-                    return pair["mihomo_url"], pair["surge_url"], pair["behavior"], pair["format"]
+                    return pair["mihomo_url"], pair["surge_url"], pair["behavior"], pair["format"], bool(data.get("auto_merge"))
                 return data.get("url", ""), data.get("import_format") or data.get("behavior", "classical")
             return data["url"], data["text"], data["user_agent"] or "proxy-manager/1.0"
 
         snapshot = None
+        problem = None
         if loader:
             current = None
             if document_id is not None:
@@ -106,7 +107,12 @@ class Store:
                 if not current or current["revision"] != revision:
                     raise ValueError("此项已经修改或删除，请重新载入")
             if not current or input_signature(current["spec"]) != input_signature(payload):
-                snapshot = loader(payload)
+                try:
+                    snapshot = loader(payload)
+                except ValueError as exc:
+                    if not payload.get("auto_merge"):
+                        raise
+                    problem = str(exc)
         with self.connection() as conn:
             conn.execute("SELECT pg_advisory_xact_lock(318220322)")
             if kind == "profile":
@@ -125,6 +131,8 @@ class Store:
                 conn.execute("INSERT INTO documents (id, kind, spec) VALUES (%s, %s, %s)", (document_id, kind, data))
                 if snapshot is not None:
                     self.save_snapshot(conn, document_id, kind, snapshot)
+                elif problem:
+                    self.note_fallback(conn, document_id, problem, 1)
                 return document_id
             current = conn.execute(
                 "SELECT spec, revision FROM documents WHERE id = %s AND kind = %s FOR UPDATE", (document_id, kind)
@@ -146,7 +154,16 @@ class Store:
             """, (data, clear_share, document_id))
             if snapshot is not None:
                 self.save_snapshot(conn, document_id, kind, snapshot)
+            elif problem:
+                self.note_fallback(conn, document_id, problem, revision + 1)
             return document_id
+
+    @staticmethod
+    def note_fallback(conn, document_id, problem, revision):
+        return conn.execute("""
+            UPDATE documents SET rule_snapshot = NULL, refreshed_at = NULL, checked_at = now(), problem = %s
+            WHERE id = %s AND revision = %s
+        """, (problem, document_id, revision))
 
     @staticmethod
     def save_snapshot(conn, document_id, kind, snapshot, revision=None):
@@ -241,10 +258,13 @@ class Store:
                 snapshot = (load if kind == "source" else rule_loader)(spec)
             except ValueError as exc:
                 problem = str(exc)
-                result = conn.execute("""
-                    UPDATE documents SET checked_at = now(), problem = %s, parser_version = %s
-                    WHERE id = %s AND revision = %s
-                """, (problem, version, document_id, row["revision"]))
+                if spec.get("auto_merge"):
+                    result = self.note_fallback(conn, document_id, problem, row["revision"])
+                else:
+                    result = conn.execute("""
+                        UPDATE documents SET checked_at = now(), problem = %s, parser_version = %s
+                        WHERE id = %s AND revision = %s
+                    """, (problem, version, document_id, row["revision"]))
             else:
                 problem = None
                 result = self.save_snapshot(conn, document_id, kind, snapshot, row["revision"])
