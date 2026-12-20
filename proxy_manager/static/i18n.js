@@ -1,4 +1,22 @@
 const messages = {
+  "盡量合併本地規則": ["尽量合并本地规则", "Prefer inline rules"],
+  "伺服器分別嘗試匯入，無法合併的客戶端會使用原網址。": ["服务器分别尝试导入，无法合并的客户端会使用原网址。", "The server tries each import and uses the original URL when it cannot inline the rules."],
+  "節點排序與重名處理": ["节点排序与重名处理", "Node ordering and duplicates"],
+  "正則排序": ["正则排序", "Regex ordering"],
+  "每行一條，按首次命中的順序排列，未命中的排在最後。": ["每行一条，按首次命中的顺序排列，未命中的排在最后。", "Enter one pattern per line. The first match sets priority, and unmatched names come last."],
+  "自訂重名處理": ["自定义重名处理", "Customize duplicate handling"],
+  "重新命名": ["重命名", "Rename"],
+  "刪除重複項": ["删除重复项", "Remove duplicates"],
+  "處理方式": ["处理方式", "Action"],
+  "去重欄位": ["去重字段", "Deduplication fields"],
+  "用逗號分隔，例如 name 或 server, port。可用巢狀路徑。": ["用逗号分隔，例如 name 或 server, port。可用嵌套路径。", "Separate fields with commas, such as name or server, port. Nested paths are supported."],
+  "放在名稱前面": ["放在名称前面", "Prefix"],
+  "放在名稱後面": ["放在名称后面", "Suffix"],
+  "編號位置": ["编号位置", "Number position"],
+  "數字符號（以空格分隔）": ["数字符号（以空格分隔）", "Digit symbols (space-separated)"],
+  "編號分隔符": ["编号分隔符", "Number separator"],
+  "命名預覽：{name}": ["命名预览：{name}", "Name preview · {name}"],
+  "下載除錯配置": ["下载调试配置", "Download debug configuration"],
   "備份與恢復": ["备份与恢复", "Backup and restore"],
   "匯出備份": ["导出备份", "Export backup"],
   "恢復備份": ["恢复备份", "Restore backup"],
@@ -219,6 +237,10 @@ const messages = {
 };
 
 const errors = {
+  "配置不存在": ["配置不存在", "Profile not found."],
+  "规则集暂时使用 URL 引用": ["規則集暫時使用 URL 引用", "The rule set is temporarily using URL references."],
+  "节点排序的正则表达式无效": ["節點排序的正則表達式無效", "Invalid node ordering regex."],
+  "请输入 10 个不同的数字符号，并使用有效的编号分隔符": ["請輸入 10 個不同的數字符號，並使用有效的編號分隔符", "Enter ten distinct digit symbols and a valid separator."],
   "MRS 规则集请使用从 URL 引用": ["MRS 規則集請使用從 URL 引用", "Use a URL reference for MRS rule sets."],
   "Mihomo 规则集内容与所选文件格式不符": ["Mihomo 規則集內容與所選檔案格式不符", "The Mihomo rule set does not match the selected file format."],
   "Surge 规则集未包含全部 Mihomo 规则": ["Surge 規則集未包含全部 Mihomo 規則", "The Surge rule set is missing some Mihomo rules."],

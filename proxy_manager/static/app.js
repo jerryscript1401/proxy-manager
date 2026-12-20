@@ -211,6 +211,7 @@ function backupPanel() {
 function subtitle(doc) {
   if (doc.kind === "ruleset") {
     if (doc.spec.reference) return t("從 URL 引用 · 由客戶端更新");
+    if (doc.spec.auto_merge && !doc.refreshed_at) return t("盡量合併本地規則") + " · " + t("從 URL 引用 · 由客戶端更新");
     const count = t("{count} 條規則", {count: doc.rule_count});
     const updated = doc.refreshed_at ? t("更新於 {date}", {date: new Date(doc.refreshed_at).toLocaleString(language)}) : t("等待首次更新");
     return doc.spec.url || doc.spec.paired_import ? `${count} · ${updated}` : count;
@@ -391,8 +392,9 @@ function repeat(list, factory, addedText, fallback, onChange = () => {}) {
 }
 
 function rulesetEditor(spec = {rules: []}) {
-  const initialMode = spec.reference ? "reference" : spec.url || spec.paired_import ? "remote" : "manual";
-  const mode = select([["manual", t("手動維護")], ["remote", t("從 URL 匯入")], ["reference", t("從 URL 引用")]], initialMode);
+  const initialMode = spec.auto_merge ? "auto" : spec.reference ? "reference" : spec.url || spec.paired_import ? "remote" : "manual";
+  const mode = select([["manual", t("手動維護")], ["remote", t("從 URL 匯入")], ["reference", t("從 URL 引用")],
+    ["auto", t("盡量合併本地規則")]], initialMode);
   const url = input(spec.url || "", {type: "url", placeholder: "https://raw.githubusercontent.com/…", maxLength: 4096});
   const legacyMihomo = spec.url && !spec.import_format;
   const format = select([["auto", t("自動辨識")], ["mihomo", "Mihomo"], ["surge", "Surge"]],
@@ -434,16 +436,18 @@ function rulesetEditor(spec = {rules: []}) {
       field(intervalLabel, pairInterval)));
   function display() {
     const references = mode.value === "reference";
+    const automatic = mode.value === "auto";
     const importing = mode.value === "remote";
     manual.hidden = manual.disabled = mode.value !== "manual";
     pairLabel.hidden = !importing;
     remote.hidden = remote.disabled = !importing || paired.checked;
-    pairFields.hidden = pairFields.disabled = !references && !(importing && paired.checked);
-    pairDescription.textContent = t(references ? "網址會寫入生成的配置，規則集由客戶端下載和更新。"
+    pairFields.hidden = pairFields.disabled = !references && !automatic && !(importing && paired.checked);
+    pairDescription.textContent = t(automatic ? "伺服器分別嘗試匯入，無法合併的客戶端會使用原網址。"
+      : references ? "網址會寫入生成的配置，規則集由客戶端下載和更新。"
       : "伺服器分別下載兩份規則，依客戶端寫入配置。");
     intervalLabel.textContent = t(references ? "客戶端更新間隔（分鐘）" : "刷新間隔（分鐘）");
     const mrs = providerFormat.querySelector('option[value="mrs"]');
-    mrs.disabled = !references || behavior.value === "classical";
+    mrs.disabled = !(references || automatic) || behavior.value === "classical";
     if (mrs.disabled && providerFormat.value === "mrs") providerFormat.value = "yaml";
   }
   url.required = true;
@@ -455,7 +459,9 @@ function rulesetEditor(spec = {rules: []}) {
     node: div("panel stack", element("h2", {}, t("規則")), field(t("規則集來源"), mode), pairLabel, remote, manual, pairFields),
     value: () => {
       if (mode.value === "manual") return {rules: rules.values()};
-      if (mode.value === "reference" || paired.checked) return {[mode.value === "reference" ? "reference" : "paired_import"]: {
+      if (mode.value === "reference" || mode.value === "auto" || paired.checked) return {
+        ...(mode.value === "auto" ? {auto_merge: true} : {}),
+        [mode.value === "reference" ? "reference" : "paired_import"]: {
         mihomo_url: mihomo.value.trim(), surge_url: surge.value.trim(), behavior: behavior.value,
         format: providerFormat.value, refresh_minutes: Number(pairInterval.value),
       }};
@@ -468,11 +474,51 @@ function rulesetEditor(spec = {rules: []}) {
   };
 }
 
+function nodeOrderEditor(spec) {
+  const sortPatterns = textBox((spec.sort_patterns || []).join("\n"),
+    {class: "code", rows: 4, maxLength: 9029, placeholder: "(?i)香港|Hong Kong|HK\n(?i)新加坡|Singapore|SG"});
+  const [sortLabel, sort] = checkbox(t("按節點名稱排序"), spec.sort);
+  const options = spec.duplicate_nodes || {};
+  const [enabledLabel, enabled] = checkbox(t("自訂重名處理"), Boolean(spec.duplicate_nodes));
+  const action = select([["rename", t("重新命名")], ["delete", t("刪除重複項")]], options.action || "rename");
+  const fields = input((options.fields || ["name"]).join(", "), {maxLength: 1010});
+  const position = select([["prefix", t("放在名稱前面")], ["suffix", t("放在名稱後面")]], options.position || "suffix");
+  const digits = input((options.digits || [..."0123456789"]).join(" "), {maxLength: 89, required: true});
+  const separator = input(options.separator ?? "-", {maxLength: 20});
+  const number = p("");
+  const numbering = element("fieldset", {class: "stack rule-source"},
+    div("fields", field(t("編號位置"), position), field(t("數字符號（以空格分隔）"), digits),
+      field(t("編號分隔符"), separator)), number);
+  const settings = element("fieldset", {class: "stack rule-source"},
+    div("fields", field(t("處理方式"), action), field(t("去重欄位"), fields, t("用逗號分隔，例如 name 或 server, port。可用巢狀路徑。"))), numbering);
+  function display() {
+    settings.hidden = settings.disabled = !enabled.checked;
+    numbering.hidden = numbering.disabled = action.value !== "rename";
+    const digit = digits.value.trim().split(/\s+/)[2] || "2";
+    const sample = position.value === "prefix" ? digit + separator.value + "Node" : "Node" + separator.value + digit;
+    number.textContent = t("命名預覽：{name}", {name: sample});
+  }
+  for (const control of [enabled, action, position, digits, separator]) control.addEventListener("input", display);
+  display();
+  return {
+    node: div("panel stack", element("h2", {}, t("節點排序與重名處理")),
+      field(t("正則排序"), sortPatterns, t("每行一條，按首次命中的順序排列，未命中的排在最後。")),
+      sortLabel, enabledLabel, settings),
+    value: () => ({sort: sort.checked, sort_patterns: splitLines(sortPatterns.value),
+      duplicate_nodes: enabled.checked ? {
+        action: action.value, fields: fields.value.split(",").map(value => value.trim()).filter(Boolean),
+        ...(action.value === "rename" ? {
+          position: position.value, digits: digits.value.trim().split(/\s+/), separator: separator.value,
+        } : {}),
+      } : null}),
+  };
+}
+
 function profileEditor(spec = {sources: [], groups: [], routes: [], fallback: "DIRECT", sort: false}) {
   const sourceDocs = documents.filter(doc => doc.kind === "source");
   const ruleDocs = documents.filter(doc => doc.kind === "ruleset");
   const sources = checklist("上游訂閱", sourceDocs, spec.sources);
-  const [sortLabel, sort] = checkbox(t("按節點名稱排序"), spec.sort);
+  const ordering = nodeOrderEditor(spec);
   const fallback = select([], "");
   let nextGroupKey = spec.groups.length;
   const groupNames = new Map(spec.groups.map((group, index) => [String(index), group.name]));
@@ -590,10 +636,10 @@ function profileEditor(spec = {sources: [], groups: [], routes: [], fallback: "D
       field(t("Surge 原始設定（INI）"), rawSurge, t("可加入 [General]、[Host]、[Proxy] 或其他 Surge 區塊。")),
       field(t("Clash / Mihomo 原始設定（YAML）"), rawMihomo, t("貼上頂層 YAML 鍵值，例如 dns、tun 或 rule-providers。"))));
   return {
-    node: div("stack", div("panel", element("h2", {}, t("節點來源")), sources.node, sortLabel),
+    node: div("stack", div("panel", element("h2", {}, t("節點來源")), sources.node), ordering.node,
       div("panel", element("h2", {}, t("策略組")), groups.node),
       div("panel", element("h2", {}, t("路由規則")), p(t("由上至下比對，命中後使用指定策略。")), routes.node, field(t("兜底策略"), fallback)), div("panel", raw)),
-    value: () => ({sources: sources.values(), groups: groups.values(), routes: routes.values(), fallback: fallback.value, sort: sort.checked, raw_surge: rawSurge.value, raw_mihomo: rawMihomo.value}),
+    value: () => ({sources: sources.values(), groups: groups.values(), routes: routes.values(), fallback: fallback.value, ...ordering.value(), raw_surge: rawSurge.value, raw_mihomo: rawMihomo.value}),
   };
 }
 
@@ -624,21 +670,7 @@ function edit(doc, draft = doc?.spec) {
     void busy(submit, async () => {
       const path = "/documents/" + kind + (doc ? `/${doc.id}${revision}` : "");
       const payload = collect();
-      if (payload.reference && payload.reference.format !== "mrs" && !doc?.spec.paired_import) {
-        status.textContent = t("正在檢查兩份規則能否匯入…");
-        let suggestion;
-        try {
-          suggestion = await api("/rulesets/inline-check", "POST", payload.reference);
-        } catch (error) {
-          if (error.status === 401) throw error;
-        }
-        if (!form.isConnected) return;
-        status.textContent = "";
-        if (suggestion?.eligible && confirm(t("兩份規則都能匯入，且 Surge 包含全部 Mihomo 規則。改為從 URL 匯入？取消會保留引用。"))) {
-          payload.paired_import = payload.reference;
-          delete payload.reference;
-        }
-      }
+      if (payload.auto_merge) status.textContent = t("正在檢查兩份規則能否匯入…");
       await api(path, doc ? "PUT" : "POST", payload);
       await load();
       showList();
@@ -705,6 +737,12 @@ function ruleConflictPanel(conflicts) {
       element("li", {}, element("strong", {}, t(relations[entry.relation])), rule(entry.earlier), rule(entry.later)))));
 }
 
+function downloadText(text, name) {
+  const url = URL.createObjectURL(new Blob([text], {type: "text/plain;charset=utf-8"}));
+  element("a", {href: url, download: name}).click();
+  setTimeout(() => URL.revokeObjectURL(url), 500);
+}
+
 function exportsPanel(doc) {
   currentView = () => exportsPanel(doc);
   const path = "/documents/" + doc.id;
@@ -760,11 +798,13 @@ function exportsPanel(doc) {
         data.reference_fallbacks?.length ? p(t("以下規則集暫時以 URL 引用：{names}", {names: data.reference_fallbacks.join(" · ")})) : "",
         ruleConflictPanel(data.rule_conflicts),
         element("pre", {}, data.text),
-        div("toolbar", button(t("下載檔案"), () => {
-          const url = URL.createObjectURL(new Blob([data.text], {type: "text/plain;charset=utf-8"}));
-          element("a", {href: url, download: filename(doc.kind, target)}).click();
-          setTimeout(() => URL.revokeObjectURL(url), 500);
-        })),
+        div("toolbar", button(t("下載檔案"), () => downloadText(data.text, filename(doc.kind, target))),
+          doc.kind === "profile" ? button(t("下載除錯配置"), async event => {
+            await busy(event.currentTarget, async () => {
+              const result = await api(path + "/debug/" + target);
+              downloadText(result.text, "debug-" + filename(doc.kind, target));
+            });
+          }) : null),
       );
     });
   }))), body);

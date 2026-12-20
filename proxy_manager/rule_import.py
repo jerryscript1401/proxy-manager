@@ -230,20 +230,38 @@ def paired_snapshot(mihomo, surge):
     return {"mihomo": mihomo, "surge": [surge_match(rule) or rule for rule in surge]}
 
 
-def materialize_pair(pair):
-    if pair["format"] == "mrs":
-        raise ValueError("MRS 规则集请使用从 URL 引用")
-    mihomo = parse_rule_provider(download_rules(pair["mihomo_url"]), pair["behavior"],
-                                 expected_yaml=pair["format"] == "yaml")
+def pair_rules(pair, target):
+    if target == "mihomo":
+        if pair["format"] == "mrs":
+            raise ValueError("MRS 规则集请使用从 URL 引用")
+        return parse_rule_provider(download_rules(pair["mihomo_url"]), pair["behavior"],
+                                   expected_yaml=pair["format"] == "yaml")
     lines, is_yaml = rule_lines(download_rules(pair["surge_url"]))
     if is_yaml:
         raise ValueError("Surge 规则集使用纯文本，请选择 Mihomo 或自动识别来导入 YAML")
-    return paired_snapshot(mihomo, parse_lines(lines, paired_surge_rule))
+    return parse_lines(lines, paired_surge_rule)
+
+
+def materialize_pair(pair):
+    return paired_snapshot(pair_rules(pair, "mihomo"), pair_rules(pair, "surge"))
+
+
+def materialize_auto_pair(pair):
+    snapshot = {}
+    for target in ("mihomo", "surge"):
+        try:
+            rules = pair_rules(pair, target)
+        except ValueError:
+            continue
+        snapshot[target] = [surge_match(rule) or rule for rule in rules] if target == "surge" else rules
+    if not snapshot:
+        raise ValueError("规则集暂时使用 URL 引用")
+    return snapshot
 
 
 def materialize_rules(spec):
     if pair := spec.get("paired_import"):
-        return materialize_pair(pair)
+        return (materialize_auto_pair if spec.get("auto_merge") else materialize_pair)(pair)
     content = download_rules(spec["url"])
     if source_format := spec.get("import_format"):
         return parse_ruleset(content, source_format)

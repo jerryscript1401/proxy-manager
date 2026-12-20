@@ -7,7 +7,7 @@ from pydantic import AwareDatetime, Field, model_validator
 from .models import Kind, MODELS, Model, Profile
 from .nodes import plausible
 from .render import MAX_NODES
-from .rule_import import classical_rule, paired_snapshot, paired_surge_rule, parse_lines
+from .rule_import import classical_rule, paired_snapshot, paired_surge_rule, parse_lines, surge_match
 
 BACKUP_FORMAT = "proxy-manager-backup"
 BACKUP_SCHEMA = 1
@@ -33,6 +33,14 @@ class BackupDocument(Model):
             if (not isinstance(self.snapshot, list) or not 0 < len(self.snapshot) <= MAX_NODES
                     or not all(valid_node(node) for node in self.snapshot)):
                 raise ValueError("invalid node snapshot")
+        elif self.kind == "ruleset" and self.spec.get("auto_merge"):
+            if not isinstance(self.snapshot, dict) or not self.snapshot or self.snapshot.keys() - {"mihomo", "surge"}:
+                raise ValueError("invalid automatic rule snapshot")
+            if "mihomo" in self.snapshot:
+                self.snapshot["mihomo"] = parse_lines(self.snapshot["mihomo"], classical_rule)
+            if "surge" in self.snapshot:
+                rules = parse_lines(self.snapshot["surge"], paired_surge_rule)
+                self.snapshot["surge"] = [surge_match(rule) or rule for rule in rules]
         elif self.kind == "ruleset" and self.spec.get("paired_import"):
             if not isinstance(self.snapshot, dict) or self.snapshot.keys() != {"mihomo", "surge"}:
                 raise ValueError("invalid paired rule snapshot")
