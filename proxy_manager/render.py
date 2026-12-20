@@ -153,11 +153,17 @@ def profile_file(profile: Profile, nodes, rulesets, target, *, snapshots=None, r
                 members.append("DIRECT")
             if group.reject:
                 members.append("REJECT")
+        mode = "url-test" if target == "mihomo" and group.mode == "smart" else group.mode
         # The exported profile remains importable when a group has no members.
         external = group.surge_policy_path if target == "surge" else group.mihomo_provider
         if not members and not external:
             members.append("DIRECT")
-        groups.append((group, members))
+            if mode == "smart":
+                # Surge ignores built-in policies as members of a Smart Group.
+                mode = "select"
+                if report is not None:
+                    report.setdefault("empty_smart_groups", []).append(group.name)
+        groups.append((group, mode, members))
     rules = []
     rule_providers = {}
     origins = []
@@ -197,11 +203,11 @@ def profile_file(profile: Profile, nodes, rulesets, target, *, snapshots=None, r
     if target == "mihomo":
         providers = {}
         group_rows = []
-        for group, members in groups:
-            row = {"name": group.name, "type": group.mode}
+        for group, mode, members in groups:
+            row = {"name": group.name, "type": mode}
             if members:
                 row["proxies"] = members
-            if group.mode != "select":
+            if mode != "select":
                 row.update(url=TEST_URL, interval=group.interval)
             if group.mihomo_provider:
                 stamp = sha256(f"{group.provider_interval}\0{group.mihomo_provider}".encode()).hexdigest()[:20]
@@ -227,9 +233,9 @@ def profile_file(profile: Profile, nodes, rulesets, target, *, snapshots=None, r
             report["conflicts"] = find_rule_conflicts(config["rules"], origins)
         return dump_yaml(config)
     group_lines = []
-    for group, members in groups:
-        entries = [group.mode, *members]
-        if group.mode != "select":
+    for group, mode, members in groups:
+        entries = [mode, *members]
+        if mode not in {"select", "smart"}:
             entries.append(f"interval={group.interval}")
         if group.surge_policy_path:
             entries.extend([f"policy-path={group.surge_policy_path}", f"update-interval={group.provider_interval}"])
