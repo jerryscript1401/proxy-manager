@@ -223,8 +223,28 @@ function subtitle(doc) {
   return t("{count} 個節點 · {updated}", {count: doc.node_count, updated});
 }
 
+async function duplicateProfile(doc, control) {
+  await busy(control, async () => {
+    const names = new Set(documents.filter(item => item.kind === "profile").map(item => item.spec.name));
+    let name, number = 1;
+    do {
+      const suffix = ` (${t("副本")}${number > 1 ? ` ${number}` : ""})`;
+      // The edit field has a 100 UTF-16 code unit limit. Keep characters intact.
+      const prefix = doc.spec.name.slice(0, 100 - suffix.length).replace(/[\uD800-\uDBFF]$/, "").trimEnd();
+      name = prefix + suffix;
+      number++;
+    } while (names.has(name));
+    const {id} = await api("/documents/profile", "POST", {...doc.spec, name});
+    await load();
+    const copy = documents.find(item => item.id === id);
+    if (control.isConnected && copy) edit(copy);
+    report(t("已複製配置"));
+  });
+}
+
 function documentCard(doc) {
   const actions = div("toolbar", button(t("編輯"), () => edit(doc)),
+    doc.kind === "profile" ? button(t("複製配置"), event => duplicateProfile(doc, event.currentTarget)) : null,
     doc.spec.reference ? null : button(t("預覽與連結"), () => exportsPanel(doc)));
   if (doc.kind === "source" || (doc.kind === "ruleset" && (doc.spec.url || doc.spec.paired_import))) actions.append(button(t("刷新"), async event => {
     await busy(event.currentTarget, async () => {
@@ -525,7 +545,8 @@ function profileEditor(spec = {sources: [], groups: [], routes: [], fallback: "D
   }
   const groups = repeat(spec.groups.map((group, index) => ({...group, key: String(index)})), group => {
     const name = input(group.name, {maxLength: 100, required: true});
-    const modes = [["select", t("手動選擇")], ["url-test", t("自動測速")], ["load-balance", t("負載平衡")]];
+    const modes = [["select", t("手動選擇")], ["url-test", t("自動測速")],
+      ["smart", t("智慧")], ["load-balance", t("負載平衡")]];
     if (group.mode === "fallback") modes.push(["fallback", t("故障轉移")]);
     const mode = select(modes, group.mode);
     const mihomoProvider = input(group.mihomo_provider || "", {type: "url", maxLength: 4096, placeholder: "https://raw.githubusercontent.com/…"});
@@ -562,15 +583,25 @@ function profileEditor(spec = {sources: [], groups: [], routes: [], fallback: "D
       memberGroups = checklist(t("加入子策略組"), choices, selected);
       memberPicker.replaceChildren(memberGroups.node);
     }
-    const healthCheck = field(t("測速間隔（秒）"), interval);
-    const display = () => { healthCheck.hidden = mode.value === "select"; builtinOptions.hidden = !healthCheck.hidden; };
+    const healthLabel = element("span");
+    const healthCheck = field(healthLabel, interval);
+    const smartHint = p(t("Surge 使用 Smart，Clash / Mihomo 使用自動測速。智慧組使用代理節點，請清除已選的子策略組。"));
+    const display = () => {
+      const smart = mode.value === "smart";
+      healthCheck.hidden = mode.value === "select";
+      healthLabel.textContent = t(smart ? "Clash / Mihomo 測速間隔（秒）" : "測速間隔（秒）");
+      builtinOptions.hidden = !healthCheck.hidden;
+      memberPicker.hidden = smart && !(memberGroups?.values() ?? initialMembers).length;
+      smartHint.hidden = !smart;
+    };
     display();
     mode.addEventListener("change", display);
+    memberPicker.addEventListener("change", display);
     name.addEventListener("input", updatePolicies);
     return {
       key: group.key, name, updateMemberChoices,
       node: div("stack", div("fields", field(t("策略組名稱"), name), field(t("選擇方式"), mode), healthCheck),
-        memberPicker, includeNodesLabel, nodeOptions, builtinOptions, externals),
+        smartHint, memberPicker, includeNodesLabel, nodeOptions, builtinOptions, externals),
       value: () => ({name: name.value.trim(), mode: mode.value, sources: subset.values(),
         include_nodes: includeNodes.checked, member_groups: memberGroups.values().map(key => groupNames.get(key)),
         direct: direct.checked, reject: reject.checked, interval: Number(interval.value), filters: filters.value(),
@@ -776,6 +807,8 @@ function exportsPanel(doc) {
           element("ul", {class: "preview-reasons"}, data.skipped_rules.map(row =>
             element("li", {}, `${row.ruleset} · ${row.type} (${row.count})`)))) : null,
         data.reference_fallbacks?.length ? p(t("以下規則集暫時以 URL 引用：{names}", {names: data.reference_fallbacks.join(" · ")})) : "",
+        data.empty_smart_groups?.length ? p(t("這些智慧組缺少可用的 Surge 節點，暫時改為直連：{names}",
+          {names: data.empty_smart_groups.join(" · ")}), "error") : null,
         ruleConflictPanel(data.rule_conflicts),
         element("pre", {}, data.text),
         div("toolbar", button(t("下載檔案"), () => downloadText(data.text, filename(doc.kind, target))),

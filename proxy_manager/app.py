@@ -307,6 +307,7 @@ def create_app(store=None, password=None, session_key=None, secure_cookie=None, 
                               for (name, kind), count in report["skipped"].items()],
             "rule_conflicts": report.get("conflicts"),
             "reference_fallbacks": sorted(report.get("reference_fallbacks", ())),
+            "empty_smart_groups": report.get("empty_smart_groups", []),
         }
 
     @app.get("/api/documents/{document_id}/debug/{target}", dependencies=protected)
