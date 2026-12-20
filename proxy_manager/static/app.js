@@ -548,15 +548,17 @@ function profileEditor(spec = {sources: [], groups: [], routes: [], fallback: "D
     const modes = [["select", t("手動選擇")], ["url-test", t("自動測速")], ["load-balance", t("負載平衡")]];
     if (group.mode === "fallback") modes.push(["fallback", t("故障轉移")]);
     const mode = select(modes, group.mode);
-    const mihomoProvider = input(group.mihomo_provider || "", {type: "url", maxLength: 4096, placeholder: "https://raw.githubusercontent.com/…"});
-    const surgePath = input(group.surge_policy_path || "", {type: "url", maxLength: 4096, placeholder: "https://raw.githubusercontent.com/…"});
-    const providerInterval = input(group.provider_interval ?? 3600, {type: "number", min: 60, max: 604800, required: true});
-    const externals = element("details", {open: Boolean(mihomoProvider.value || surgePath.value)},
-      element("summary", {}, t("外部策略")),
-      div("stack", p(t("貼上 GitHub Raw 或其他 HTTP(S) 檔案網址。客戶端會直接下載策略。")),
-        field(t("Clash / Mihomo 代理集合"), mihomoProvider, t("填入含 proxies 的 YAML，輸出使用 proxy-providers。")),
-        field(t("Surge 外部策略"), surgePath, t("填入 Surge 策略列表或含 [Proxy] 的配置，輸出使用 policy-path。")),
-        field(t("外部策略更新間隔（秒）"), providerInterval)));
+    // Keep existing providers until the user explicitly removes them. New groups
+    // get nodes from upstream subscriptions; routing rules are configured separately.
+    const [clearMihomoLabel, clearMihomo] = checkbox(t("儲存時移除 Mihomo 舊引用"), false);
+    const [clearSurgeLabel, clearSurge] = checkbox(t("儲存時移除 Surge 舊引用"), false);
+    const externals = group.mihomo_provider || group.surge_policy_path
+      ? element("fieldset", {}, element("legend", {}, t("舊版外部代理引用")),
+        div("stack",
+          p(t("舊引用僅提供代理節點，不是分流規則。請改用上游訂閱與路由規則。未勾選的引用會保留；移除前請確認策略組有其他成員，否則空組將使用 DIRECT。")),
+          group.mihomo_provider ? clearMihomoLabel : null,
+          group.surge_policy_path ? clearSurgeLabel : null))
+      : null;
     const interval = input(group.interval, {type: "number", min: 30, max: 86400, required: true});
     const [directLabel, direct] = checkbox(t("加入 DIRECT"), group.direct);
     const [rejectLabel, reject] = checkbox(t("加入 REJECT"), group.reject ?? false);
@@ -594,7 +596,9 @@ function profileEditor(spec = {sources: [], groups: [], routes: [], fallback: "D
       value: () => ({name: name.value.trim(), mode: mode.value, sources: subset.values(),
         include_nodes: includeNodes.checked, member_groups: memberGroups.values().map(key => groupNames.get(key)),
         direct: direct.checked, reject: reject.checked, interval: Number(interval.value), filters: filters.value(),
-        mihomo_provider: mihomoProvider.value.trim(), surge_policy_path: surgePath.value.trim(), provider_interval: Number(providerInterval.value)}),
+        mihomo_provider: clearMihomo.checked ? "" : group.mihomo_provider || "",
+         surge_policy_path: clearSurge.checked ? "" : group.surge_policy_path || "",
+         provider_interval: group.provider_interval ?? 3600}),
     };
   }, t("新增策略組"), () => ({key: String(nextGroupKey++), name: "", mode: "select", sources: [],
     direct: true, interval: 300, filters: blankFilters()}), () => {

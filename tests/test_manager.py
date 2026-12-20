@@ -198,6 +198,34 @@ rules:
         self.assertEqual(clash["rules"], ["DOMAIN,mesh.example.org,Remote", "MATCH,REJECT"])
         self.assertNotIn("remote.list", str(clash))
 
+    def test_removed_legacy_provider_does_not_remove_routing(self):
+        spec = {
+            "name": "Legacy cleanup",
+            "groups": [{"name": "AI", "direct": True,
+                        "mihomo_provider": "https://example.org/remote.yaml",
+                        "surge_policy_path": "https://example.org/remote.list",
+                        "provider_interval": 7200}],
+            "routes": [{"rule": {"match": "DOMAIN-SUFFIX,chatgpt.com"}, "policy": "AI"}],
+        }
+        # Removing one legacy reference leaves the other client and routing intact.
+        spec["groups"][0]["surge_policy_path"] = ""
+        profile = Profile.model_validate(spec)
+        surge = profile_file(profile, [], {}, "surge")
+        self.assertNotIn("policy-path=", surge)
+        self.assertIn("DOMAIN-SUFFIX,chatgpt.com,AI", surge)
+        clash = yaml.safe_load(profile_file(profile, [], {}, "mihomo"))
+        (provider,) = clash["proxy-groups"][0]["use"]
+        self.assertEqual(clash["proxy-providers"][provider]["url"], "https://example.org/remote.yaml")
+        self.assertIn("DOMAIN-SUFFIX,chatgpt.com,AI", clash["rules"])
+
+        spec["groups"][0]["mihomo_provider"] = ""
+        profile = Profile.model_validate(spec)
+        clash = yaml.safe_load(profile_file(profile, [], {}, "mihomo"))
+        self.assertNotIn("proxy-providers", clash)
+        self.assertNotIn("use", clash["proxy-groups"][0])
+        self.assertEqual(clash["proxy-groups"][0]["proxies"], ["DIRECT"])
+        self.assertIn("DOMAIN-SUFFIX,chatgpt.com,AI", clash["rules"])
+
     def test_raw_config_rejects_invalid_structure_and_conflicting_names(self):
         with self.assertRaisesRegex(ValueError, "有效的 YAML"):
             Profile(name="Test", raw_mihomo="dns: [")
