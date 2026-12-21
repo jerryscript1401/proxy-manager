@@ -102,7 +102,7 @@ class Source(Model):
 
 class Group(Model):
     name: Name
-    mode: Literal["select", "url-test", "fallback", "load-balance"] = "select"
+    mode: Literal["select", "url-test", "fallback", "load-balance", "smart"] = "select"
     sources: list[UUID] = Field(default_factory=list, max_length=100)
     include_nodes: bool = True
     member_groups: list[Name] = Field(default_factory=list, max_length=50)
@@ -114,6 +114,12 @@ class Group(Model):
     mihomo_provider: str = Field(default="", max_length=4096)
     surge_policy_path: str = Field(default="", max_length=4096)
     provider_interval: int = Field(default=3600, ge=60, le=604800)
+
+    @model_validator(mode="after")
+    def validate_smart_members(self):
+        if self.mode == "smart" and self.member_groups:
+            raise ValueError("智能策略组只能使用代理节点，请先移除子策略组")
+        return self
 
     @field_validator("mihomo_provider", "surge_policy_path")
     @classmethod
