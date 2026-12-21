@@ -7,7 +7,7 @@ import yaml
 
 from proxy_manager.models import Profile, RuleReference, RuleSet, Source
 from proxy_manager.nodes import parse_nodes
-from proxy_manager.render import select_nodes
+from proxy_manager.render import TEST_URL, select_nodes
 from proxy_manager.rule_import import materialize_rules
 from proxy_manager.store import Store
 from support import Client
@@ -40,6 +40,11 @@ class NodeOrdering(unittest.TestCase):
             nodes, _, _ = select_nodes([row], target, duplicates=profile.duplicate_nodes)
             self.assertEqual([node["name"] for node in nodes], ["HK", "SG"])
 
+    def test_smart_groups_reject_child_groups(self):
+        with self.assertRaisesRegex(ValueError, "请先移除子策略组"):
+            Profile(name="Smart", groups=[{"name": "Nodes"},
+                                         {"name": "Smart", "mode": "smart", "member_groups": ["Nodes"]}])
+
     def test_invalid_pattern_is_rejected_on_save(self):
         with self.assertRaisesRegex(ValueError, "正则表达式"):
             Profile(name="Test", sort_patterns=["("])
@@ -59,6 +64,45 @@ class AutomaticRules(unittest.TestCase):
 
 @unittest.skipUnless(os.getenv("DATABASE_URL"), "requires PostgreSQL")
 class ProfileDebugHTTP(unittest.TestCase):
+    def test_smart_group_uses_target_mode_and_remains_a_routing_policy(self):
+        store = Store(os.environ["DATABASE_URL"])
+        client = Client()
+        client.wait()
+        client.login()
+        source_id = store.save("source", Source(name="Smart source", text=NODES), loader=lambda _: parse_nodes(NODES))
+        self.addCleanup(store.delete, source_id, 1)
+        profile = client.request("/api/documents/profile", 201, "POST", {
+            "name": "Smart profile",
+            "sources": [str(source_id)],
+            "groups": [
+                {"name": "Singapore", "mode": "smart", "filters": {"include": ["SG"]},
+                 "interval": 420, "direct": True, "reject": True},
+                {"name": "AI", "include_nodes": False, "member_groups": ["Singapore"], "direct": False},
+                {"name": "Empty", "mode": "smart", "filters": {"include": ["Unknown"]}},
+                {"name": "Provider", "mode": "smart", "include_nodes": False,
+                 "surge_policy_path": "https://example.invalid/nodes.list",
+                 "mihomo_provider": "https://example.invalid/nodes.yaml"},
+            ],
+            "routes": [{"rule": {"match": "DOMAIN,chatgpt.com"}, "policy": "AI"}],
+        })["id"]
+        self.addCleanup(store.delete, UUID(profile), 1)
+        path = f"/api/documents/{profile}/preview"
+        surge = client.request(path + "/surge")
+        self.assertIn("Singapore = smart, SG, SG (2)\n", surge["text"])
+        self.assertIn("AI = select, Singapore\n", surge["text"])
+        self.assertIn("Empty = select, DIRECT\n", surge["text"])
+        self.assertIn("Provider = smart, policy-path=https://example.invalid/nodes.list, update-interval=3600", surge["text"])
+        self.assertEqual(surge["empty_smart_groups"], ["Empty"])
+        self.assertIn("DOMAIN,chatgpt.com,AI", surge["text"])
+        mihomo = yaml.safe_load(client.request(path + "/mihomo")["text"])
+        groups = {group["name"]: group for group in mihomo["proxy-groups"]}
+        self.assertEqual(groups["Singapore"], {"name": "Singapore", "type": "url-test",
+                         "proxies": ["SG", "SG (2)"], "url": TEST_URL, "interval": 420})
+        self.assertEqual(groups["AI"]["proxies"], ["Singapore"])
+        self.assertEqual(groups["Provider"]["type"], "url-test")
+        self.assertTrue(groups["Provider"]["use"])
+        self.assertIn("DOMAIN,chatgpt.com,AI", mihomo["rules"])
+
     def test_debug_exports_and_automatic_fallback(self):
         client = Client()
         client.wait()

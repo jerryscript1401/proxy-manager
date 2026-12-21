@@ -1,4 +1,8 @@
 const messages = {
+  "智慧": ["智能", "Smart"],
+  "Clash / Mihomo 測速間隔（秒）": ["Clash / Mihomo 测速间隔（秒）", "Clash / Mihomo test interval (seconds)"],
+  "Surge 使用 Smart，Clash / Mihomo 使用自動測速。智慧組使用代理節點，請清除已選的子策略組。": ["Surge 使用 Smart，Clash / Mihomo 使用自动测速。智能组使用代理节点，请清除已选的子策略组。", "Surge uses Smart and Clash / Mihomo uses URL testing. Smart groups use proxy nodes. Clear any selected child groups."],
+  "這些智慧組缺少可用的 Surge 節點，暫時改為直連：{names}": ["这些智能组缺少可用的 Surge 节点，暂时改为直连：{names}", "Smart groups with no usable Surge nodes fall back to DIRECT: {names}"],
   "盡量合併本地規則": ["尽量合并本地规则", "Prefer inline rules"],
   "伺服器分別嘗試匯入，無法合併的客戶端會使用原網址。": ["服务器分别尝试导入，无法合并的客户端会使用原网址。", "The server tries each import and uses the original URL when it cannot inline the rules."],
   "節點排序與重名處理": ["节点排序与重名处理", "Node ordering and duplicates"],
@@ -234,6 +238,7 @@ const messages = {
 };
 
 const errors = {
+  "智能策略组只能使用代理节点，请先移除子策略组": ["智慧策略組只能使用代理節點，請先移除子策略組", "Smart groups only support proxy nodes. Remove the selected child groups."],
   "配置不存在": ["配置不存在", "Profile not found."],
   "规则集暂时使用 URL 引用": ["規則集暫時使用 URL 引用", "The rule set is temporarily using URL references."],
   "节点排序的正则表达式无效": ["節點排序的正則表達式無效", "Invalid node ordering regex."],

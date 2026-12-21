@@ -545,7 +545,8 @@ function profileEditor(spec = {sources: [], groups: [], routes: [], fallback: "D
   }
   const groups = repeat(spec.groups.map((group, index) => ({...group, key: String(index)})), group => {
     const name = input(group.name, {maxLength: 100, required: true});
-    const modes = [["select", t("手動選擇")], ["url-test", t("自動測速")], ["load-balance", t("負載平衡")]];
+    const modes = [["select", t("手動選擇")], ["url-test", t("自動測速")],
+      ["smart", t("智慧")], ["load-balance", t("負載平衡")]];
     if (group.mode === "fallback") modes.push(["fallback", t("故障轉移")]);
     const mode = select(modes, group.mode);
     // Keep existing providers until the user explicitly removes them. New groups
@@ -584,15 +585,25 @@ function profileEditor(spec = {sources: [], groups: [], routes: [], fallback: "D
       memberGroups = checklist(t("加入子策略組"), choices, selected);
       memberPicker.replaceChildren(memberGroups.node);
     }
-    const healthCheck = field(t("測速間隔（秒）"), interval);
-    const display = () => { healthCheck.hidden = mode.value === "select"; builtinOptions.hidden = !healthCheck.hidden; };
+    const healthLabel = element("span");
+    const healthCheck = field(healthLabel, interval);
+    const smartHint = p(t("Surge 使用 Smart，Clash / Mihomo 使用自動測速。智慧組使用代理節點，請清除已選的子策略組。"));
+    const display = () => {
+      const smart = mode.value === "smart";
+      healthCheck.hidden = mode.value === "select";
+      healthLabel.textContent = t(smart ? "Clash / Mihomo 測速間隔（秒）" : "測速間隔（秒）");
+      builtinOptions.hidden = !healthCheck.hidden;
+      memberPicker.hidden = smart && !(memberGroups?.values() ?? initialMembers).length;
+      smartHint.hidden = !smart;
+    };
     display();
     mode.addEventListener("change", display);
+    memberPicker.addEventListener("change", display);
     name.addEventListener("input", updatePolicies);
     return {
       key: group.key, name, updateMemberChoices,
       node: div("stack", div("fields", field(t("策略組名稱"), name), field(t("選擇方式"), mode), healthCheck),
-        memberPicker, includeNodesLabel, nodeOptions, builtinOptions, externals),
+        smartHint, memberPicker, includeNodesLabel, nodeOptions, builtinOptions, externals),
       value: () => ({name: name.value.trim(), mode: mode.value, sources: subset.values(),
         include_nodes: includeNodes.checked, member_groups: memberGroups.values().map(key => groupNames.get(key)),
         direct: direct.checked, reject: reject.checked, interval: Number(interval.value), filters: filters.value(),
@@ -800,6 +811,8 @@ function exportsPanel(doc) {
           element("ul", {class: "preview-reasons"}, data.skipped_rules.map(row =>
             element("li", {}, `${row.ruleset} · ${row.type} (${row.count})`)))) : null,
         data.reference_fallbacks?.length ? p(t("以下規則集暫時以 URL 引用：{names}", {names: data.reference_fallbacks.join(" · ")})) : "",
+        data.empty_smart_groups?.length ? p(t("這些智慧組缺少可用的 Surge 節點，暫時改為直連：{names}",
+          {names: data.empty_smart_groups.join(" · ")}), "error") : null,
         ruleConflictPanel(data.rule_conflicts),
         element("pre", {}, data.text),
         div("toolbar", button(t("下載檔案"), () => downloadText(data.text, filename(doc.kind, target))),
