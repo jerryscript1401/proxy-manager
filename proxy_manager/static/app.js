@@ -775,7 +775,11 @@ function exportsPanel(doc) {
     };
   }
   sharing.append(div("toolbar", button(doc.share ? t("換發連結") : t("產生連結"), shareAction("rotate"), "primary"),
-    doc.share ? button(t("撤銷連結"), shareAction("disable"), "danger") : null));
+    doc.share ? button(t("撤銷連結"), shareAction("disable"), "danger") : null,
+    ...(doc.kind === "profile" ? targets.map(([target, label]) =>
+      button(t("下載 {client} 排錯資訊", {client: label}), () => {
+        element("a", {href: `/api${path}/debug/${target}?download=1`, download: "debug-" + filename(doc.kind, target)}).click();
+      })) : [])));
   if (doc.share) {
     for (const [target, label] of targets) {
       const addressUrl = new URL(`/s/${doc.share}/${filename(doc.kind, target)}`, location.origin);
@@ -815,13 +819,7 @@ function exportsPanel(doc) {
           {names: data.empty_smart_groups.join(" · ")}), "error") : null,
         ruleConflictPanel(data.rule_conflicts),
         element("pre", {}, data.text),
-        div("toolbar", button(t("下載檔案"), () => downloadText(data.text, filename(doc.kind, target))),
-          doc.kind === "profile" ? button(t("下載除錯配置"), async event => {
-            await busy(event.currentTarget, async () => {
-              const result = await api(path + "/debug/" + target);
-              downloadText(result.text, "debug-" + filename(doc.kind, target));
-            });
-          }) : null),
+        div("toolbar", button(t("下載檔案"), () => downloadText(data.text, filename(doc.kind, target)))),
       );
     });
   }))), body);

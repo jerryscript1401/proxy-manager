@@ -20,7 +20,7 @@ const messages = {
   "數字符號（以空格分隔）": ["数字符号（以空格分隔）", "Digit symbols (space-separated)"],
   "編號分隔符": ["编号分隔符", "Number separator"],
   "命名預覽：{name}": ["命名预览：{name}", "Name preview · {name}"],
-  "下載除錯配置": ["下载调试配置", "Download debug configuration"],
+  "下載 {client} 排錯資訊": ["下载 {client} 排错信息", "Download {client} diagnostics"],
   "備份與恢復": ["备份与恢复", "Backup and restore"],
   "匯出備份": ["导出备份", "Export backup"],
   "恢復備份": ["恢复备份", "Restore backup"],

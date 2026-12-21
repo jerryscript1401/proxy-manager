@@ -311,12 +311,16 @@ def create_app(store=None, password=None, session_key=None, secure_cookie=None, 
         }
 
     @app.get("/api/documents/{document_id}/debug/{target}", dependencies=protected)
-    def debug(document_id: UUID, target: Target):
+    def debug(document_id: UUID, target: Target, download: bool = False):
         row, related = store.export(document_id=document_id)
         if not row or row["kind"] != "profile":
             raise HTTPException(404, "配置不存在")
         body, _ = generate(row, related, target)
-        return {"text": debug_profile(body, target)}
+        text = debug_profile(body, target)
+        if download:
+            filename = f"debug-{EXTENSIONS['profile'][target]}"
+            return PlainTextResponse(text, headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+        return {"text": text}
 
     @app.get("/s/{token}/{filename}")
     def public_export(request: Request, token: UUID, filename: str):

@@ -146,8 +146,16 @@ DOMAIN,raw.example,RawGroup
         self.addCleanup(store.delete, UUID(profile), 1)
         path = f"/api/documents/{profile}"
         Client().request(path + "/debug/mihomo", 401)
-        for target in ("surge", "mihomo"):
+        for target, filename in (("surge", "debug-surge.conf"), ("mihomo", "debug-mihomo.yaml")):
+            download_path = path + f"/debug/{target}?download=1"
+            Client().request(download_path, 401)
+            with client.opener.open(client.base + download_path, timeout=10) as response:
+                self.assertEqual(response.headers.get_content_type(), "text/plain")
+                self.assertEqual(response.headers["Content-Disposition"], f'attachment; filename="{filename}"')
+                self.assertEqual(response.headers["Cache-Control"], "no-store")
+                file_text = response.read().decode("utf-8")
             data = client.request(path + f"/debug/{target}")["text"]
+            self.assertEqual(file_text, data)
             self.assertIn("DOMAIN,chatgpt.com,AI", data)
             for name in ("Singapore", "RawGroup", "NODE_"):
                 self.assertIn(name, data)
