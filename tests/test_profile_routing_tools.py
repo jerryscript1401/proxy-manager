@@ -132,6 +132,8 @@ proxies:
   - {name: RawNode, type: socks5, server: raw.private.example, port: 1080, password: raw-secret}
 proxy-groups:
   - {name: RawGroup, type: select, proxies: [RawNode]}
+rules:
+  - DOMAIN,raw.example,RawGroup
 """,
             "raw_surge": """[General]
 external-controller-access = app-secret
