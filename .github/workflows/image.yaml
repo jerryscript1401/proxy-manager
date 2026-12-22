@@ -55,7 +55,7 @@ jobs:
             -e ADMIN_PASSWORD -e SESSION_KEY -e COOKIE_SECURE proxy-manager:ci
       - name: Test real HTTP endpoints and PostgreSQL
         run: |
-          docker run --rm --network host -e ADMIN_PASSWORD -e DATABASE_URL \
+          docker run --rm --network host -e ADMIN_PASSWORD -e DATABASE_URL -e PYTHONPATH=/app \
             -v "$PWD/tests:/app/tests:ro" proxy-manager:ci python tests/run_ci.py
           docker restart proxy-manager
           docker run --rm --network host -e ADMIN_PASSWORD \
