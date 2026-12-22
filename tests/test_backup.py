@@ -26,7 +26,7 @@ class BackupMigration(unittest.TestCase):
             import_format="mihomo",
         ), loader=lambda _: ["DOMAIN,example.org"]))
         profile = client.request("/api/documents/profile", 201, "POST", {
-            "name": "Backup profile", "sources": [source], "fallback": "Auto",
+            "name": "Backup profile", "fallback": "Auto",
             "groups": [{"name": "Auto", "sources": [source]}],
             "routes": [{"ruleset": ruleset, "policy": "Auto"}],
         })["id"]
@@ -39,9 +39,9 @@ class BackupMigration(unittest.TestCase):
         for document_id in (profile, ruleset, source):
             client.request(f"/api/documents/{document_id}?revision=1", 204, "DELETE")
 
-        invalid = copy.deepcopy(backup)
-        invalid["documents"] = [row for row in invalid["documents"] if row["id"] != ruleset]
-        client.request("/api/backup", 422, "POST", invalid)
+        for dependency in (source, ruleset):
+            invalid = {**backup, "documents": [row for row in backup["documents"] if row["id"] != dependency]}
+            client.request("/api/backup", 422, "POST", invalid)
         self.assertFalse({profile, ruleset, source} & {row["id"] for row in client.request("/api/documents")})
         self.assertEqual(client.request("/api/backup", 200, "POST", backup), {"restored": 3, "skipped": 0})
         self.assertEqual(client.request("/api/backup", 200, "POST", backup), {"restored": 0, "skipped": 3})

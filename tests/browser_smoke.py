@@ -1,10 +1,43 @@
-"""Exercise the diagnostic downloads through the built image in Chromium."""
+"""Exercise profile editing and diagnostic downloads through the built image in Chromium."""
 
 import os
 
 from playwright.sync_api import expect, sync_playwright
 
 from support import Client
+
+
+def check_upstream_selection(page, client):
+    default_id = client.request("/api/documents/source", 201, "POST", {
+        "name": "Browser default upstream", "text": "trojan://fixture@default.example.org:443#BrowserDefault",
+    })["id"]
+    client.request("/api/documents/source", 201, "POST", {
+        "name": "Browser group upstream", "text": "trojan://fixture@override.example.org:443#BrowserOverride",
+    })
+    name = "Browser upstream defaults"
+    client.request("/api/documents/profile", 201, "POST", {
+        "name": name,
+        "sources": [default_id],
+        "groups": [{"name": "Browser inherited", "direct": False}, {"name": "Browser override", "direct": False}],
+    })
+
+    page.reload()
+    page.get_by_role("button", name="Profiles", exact=True).click()
+    card = page.locator("article").filter(has_text=name)
+    card.get_by_role("button", name="Edit", exact=True).click()
+    default_upstreams = page.get_by_role("group", name="Default upstream subscriptions")
+    expect(default_upstreams.get_by_role("checkbox", name="Browser default upstream")).to_be_checked()
+    expect(default_upstreams.get_by_role("checkbox", name="Browser group upstream")).not_to_be_checked()
+    group_upstreams = page.get_by_role("group", name="Group upstreams (leave empty to use profile defaults)")
+    expect(group_upstreams).to_have_count(2)
+    group_upstreams.nth(1).get_by_role("checkbox", name="Browser group upstream").check()
+    page.get_by_role("button", name="Save", exact=True).click()
+    card.get_by_role("button", name="Preview and links").click()
+    page.get_by_role("button", name="Surge", exact=True).click()
+    preview = page.locator("pre")
+    expect(preview).to_contain_text("Browser inherited = select, BrowserDefault\n")
+    expect(preview).to_contain_text("Browser override = select, BrowserOverride\n")
+    print("Verified a group-specific upstream outside the profile defaults in Chromium.")
 
 
 def check_downloads(client):
@@ -68,6 +101,7 @@ def check_downloads(client):
             assert "[Proxy Group]" not in reference and "proxy-groups:" not in reference
             print(f"{label}: verified inline and URL-reference attachments in Chromium.")
 
+        check_upstream_selection(page, client)
         browser.close()
 
 

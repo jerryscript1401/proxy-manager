@@ -116,7 +116,7 @@ class Store:
         with self.connection() as conn:
             conn.execute("SELECT pg_advisory_xact_lock(318220322)")
             if kind == "profile":
-                sources = set(spec.sources)
+                sources = set(spec.source_ids())
                 rulesets = {route.ruleset for route in spec.routes if route.ruleset is not None}
                 dependencies = conn.execute(
                     "SELECT id, kind FROM documents WHERE id = ANY(%s)", (list(sources | rulesets),)
@@ -185,7 +185,7 @@ class Store:
                 profiles = conn.execute("SELECT spec FROM documents WHERE kind = 'profile'").fetchall()
                 for record in profiles:
                     profile = Profile.model_validate(record["spec"])
-                    if document_id in profile.sources or any(route.ruleset == document_id for route in profile.routes):
+                    if document_id in profile.source_ids() or any(route.ruleset == document_id for route in profile.routes):
                         raise ValueError(f"请先从配置「{profile.name}」中移除此项")
             conn.execute("DELETE FROM documents WHERE id = %s", (document_id,))
 
@@ -207,7 +207,7 @@ class Store:
             if not row or row["kind"] != "profile":
                 return row, {}
             profile = Profile.model_validate(row["spec"])
-            ids = set(profile.sources) | {route.ruleset for route in profile.routes if route.ruleset}
+            ids = set(profile.source_ids()) | {route.ruleset for route in profile.routes if route.ruleset}
             records = conn.execute("""
                 SELECT id, kind, spec, nodes,
                        CASE WHEN %s AND (spec->>'paired_import') IS NOT NULL

@@ -314,6 +314,48 @@ class Integration(unittest.TestCase):
         client.request(f"/api/documents/profile/{profile_id}?revision=1", method="PUT", data=profile)
         client.request(f"/api/documents/profile/{profile_id}?revision=1", 422, "PUT", profile)
 
+    def test_group_upstreams_override_profile_defaults(self):
+        client = Client()
+        client.wait()
+        client.login()
+        sources = {}
+        for name in ("DefaultSource", "OverrideOne", "OverrideTwo"):
+            source = client.request("/api/documents/source", 201, "POST", {
+                "name": name, "text": f"trojan://fixture@{name.lower()}.example.org:443#{name}",
+            })["id"]
+            sources[name] = source
+            self.addCleanup(client.request, f"/api/documents/{source}?revision=1", 204, "DELETE")
+
+        profile = {
+            "name": "Profile source defaults",
+            "sources": [sources["DefaultSource"]],
+            "groups": [
+                {"name": "Inherited", "direct": False},
+                {"name": "Explicit", "direct": False, "sources": [sources["OverrideOne"], sources["OverrideTwo"]]},
+                {"name": "Only children", "include_nodes": False, "member_groups": ["Explicit"],
+                 "direct": False, "sources": [sources["OverrideOne"]]},
+            ],
+        }
+        endpoint = "/api/documents/profile"
+        client.request(endpoint, 422, "POST", {**profile, "groups": [{
+            "name": "Broken source", "sources": ["b7faec00-47eb-4e26-b361-a293ffb45d2b"],
+        }]})
+        profile_id = client.request(endpoint, 201, "POST", profile)["id"]
+        path = f"/api/documents/{profile_id}"
+        self.addCleanup(client.request, path + "?revision=1", 204, "DELETE")
+        surge = client.request(path + "/preview/surge")["text"]
+        self.assertIn("Inherited = select, DefaultSource\n", surge)
+        self.assertIn("Explicit = select, OverrideOne, OverrideTwo\n", surge)
+        self.assertIn("Only children = select, Explicit\n", surge)
+        mihomo = client.request(path + "/preview/mihomo")["text"]
+        self.assertEqual({group["name"]: group["proxies"] for group in yaml.safe_load(mihomo)["proxy-groups"]}, {
+            "Inherited": ["DefaultSource"], "Explicit": ["OverrideOne", "OverrideTwo"], "Only children": ["Explicit"],
+        })
+        token = client.request(path + "/share/rotate", method="PUT")["share"]
+        self.assertEqual(Client().request(f"/s/{token}/surge.conf"), surge)
+        self.assertEqual(Client().request(f"/s/{token}/mihomo.yaml"), mihomo)
+        client.request(f'/api/documents/{sources["OverrideOne"]}?revision=1', 422, "DELETE")
+
     def test_invalid_source_never_saves_or_replaces(self):
         client = Client()
         client.wait()

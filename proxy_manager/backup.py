@@ -78,7 +78,7 @@ class Backup(Model):
             if doc.kind != "profile":
                 continue
             profile = Profile.model_validate(doc.spec)
-            sources = profile.sources
+            sources = profile.source_ids()
             rulesets = (route.ruleset for route in profile.routes if route.ruleset is not None)
             if any(kinds.get(key) != "source" for key in sources) or any(kinds.get(key) != "ruleset" for key in rulesets):
                 raise ValueError("missing referenced document")

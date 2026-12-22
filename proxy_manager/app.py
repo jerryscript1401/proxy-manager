@@ -283,7 +283,7 @@ def create_app(store=None, password=None, session_key=None, secure_cookie=None, 
             nodes, unsupported, reasons = select_nodes([row], target)
             return node_file(nodes, target), (len(nodes), unsupported, reasons)
         profile = Profile.model_validate(row["spec"])
-        sources = [related[doc_id] for doc_id in dict.fromkeys(profile.sources)]
+        sources = [related[doc_id] for doc_id in profile.source_ids()]
         rulesets = {key: RuleSet.model_validate(record["spec"]) for key, record in related.items()
                     if record["kind"] == "ruleset"}
         reserved = [group.name for group in profile.groups] + profile.extra_policies(target)

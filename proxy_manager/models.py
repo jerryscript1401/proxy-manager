@@ -230,6 +230,13 @@ class Profile(Model):
             raise ValueError("原始配置含有空字符")
         return value
 
+    def source_ids(self):
+        source_ids = dict.fromkeys(self.sources)
+        for group in self.groups:
+            if group.include_nodes:
+                source_ids.update(dict.fromkeys(group.sources))
+        return list(source_ids)
+
     def extra_policies(self, target):
         return raw_policies(self.raw_surge if target == "surge" else self.raw_mihomo, target)
 
@@ -246,8 +253,6 @@ class Profile(Model):
         policies = {"DIRECT", "REJECT"} | {group.name for group in self.groups}
         if self.fallback not in policies or any(route.policy not in policies for route in self.routes):
             raise ValueError("规则使用了不存在的策略组")
-        if any(group.include_nodes and set(group.sources) - set(self.sources) for group in self.groups):
-            raise ValueError("策略组只能使用已选的上游订阅")
         self.check_group_members()
         return self
 

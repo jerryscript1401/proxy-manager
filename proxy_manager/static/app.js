@@ -216,9 +216,16 @@ function subtitle(doc) {
     const updated = doc.refreshed_at ? t("更新於 {date}", {date: new Date(doc.refreshed_at).toLocaleString(language)}) : t("等待首次更新");
     return doc.spec.url || doc.spec.paired_import ? `${count} · ${updated}` : count;
   }
-  if (doc.kind === "profile") return t("{sources} 個上游 · {groups} 個策略組 · {routes} 條路由", {
-    sources: doc.spec.sources.length, groups: doc.spec.groups.length, routes: doc.spec.routes.length,
-  });
+  if (doc.kind === "profile") {
+    const sources = new Set(doc.spec.sources);
+    for (const group of doc.spec.groups) {
+      if (group.include_nodes === false) continue;
+      for (const id of group.sources ?? []) sources.add(id);
+    }
+    return t("{sources} 個上游 · {groups} 個策略組 · {routes} 條路由", {
+      sources: sources.size, groups: doc.spec.groups.length, routes: doc.spec.routes.length,
+    });
+  }
   const updated = doc.refreshed_at ? t("更新於 {date}", {date: new Date(doc.refreshed_at).toLocaleString(language)}) : t("等待首次更新");
   return t("{count} 個節點 · {updated}", {count: doc.node_count, updated});
 }
@@ -517,7 +524,7 @@ function nodeOrderEditor(spec) {
 function profileEditor(spec = {sources: [], groups: [], routes: [], fallback: "DIRECT", sort: false}) {
   const sourceDocs = documents.filter(doc => doc.kind === "source");
   const ruleDocs = documents.filter(doc => doc.kind === "ruleset");
-  const sources = checklist("上游訂閱", sourceDocs, spec.sources);
+  const sources = checklist(t("預設上游訂閱"), sourceDocs, spec.sources);
   const ordering = nodeOrderEditor(spec);
   const fallback = select([], "");
   let nextGroupKey = spec.groups.length;
@@ -565,7 +572,7 @@ function profileEditor(spec = {sources: [], groups: [], routes: [], fallback: "D
     const [rejectLabel, reject] = checkbox(t("加入 REJECT"), group.reject ?? false);
     const builtinOptions = div("checklist", directLabel, rejectLabel);
     const [includeNodesLabel, includeNodes] = checkbox(t("直接加入上游節點"), group.include_nodes ?? true);
-    const subset = checklist("限定上游（不選即使用全部已選訂閱）", sourceDocs, group.sources);
+    const subset = checklist(t("指定上游（留空使用配置預設）"), sourceDocs, group.sources);
     const filters = filtersPart(group.filters, false);
     const nodeOptions = div("stack", subset.node, filters.node);
     const updateNodeOptions = () => { nodeOptions.hidden = !includeNodes.checked; };
@@ -651,7 +658,8 @@ function profileEditor(spec = {sources: [], groups: [], routes: [], fallback: "D
       field(t("Surge 原始設定（INI）"), rawSurge, t("可加入 [General]、[Host]、[Proxy] 或其他 Surge 區塊。")),
       field(t("Clash / Mihomo 原始設定（YAML）"), rawMihomo, t("貼上頂層 YAML 鍵值，例如 dns、tun 或 rule-providers。"))));
   return {
-    node: div("stack", div("panel", element("h2", {}, t("節點來源")), sources.node), ordering.node,
+    node: div("stack", div("panel", element("h2", {}, t("節點來源")),
+      p(t("未指定上游的策略組會使用這裡勾選的訂閱。")), sources.node), ordering.node,
       div("panel", element("h2", {}, t("策略組")), groups.node),
       div("panel", element("h2", {}, t("路由規則")), p(t("由上至下比對，命中後使用指定策略。")), routes.node, field(t("兜底策略"), fallback)), div("panel", raw)),
     value: () => ({sources: sources.values(), groups: groups.values(), routes: routes.values(), fallback: fallback.value, ...ordering.value(), raw_surge: rawSurge.value, raw_mihomo: rawMihomo.value}),
