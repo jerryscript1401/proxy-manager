@@ -56,10 +56,16 @@ jobs:
       - name: Test real HTTP endpoints and PostgreSQL
         run: |
           docker run --rm --network host -e ADMIN_PASSWORD -e DATABASE_URL \
-            -v "$PWD/tests:/app/tests:ro" proxy-manager:ci python -m unittest discover -s tests -v
+            -v "$PWD/tests:/app/tests:ro" proxy-manager:ci python tests/run_ci.py
           docker restart proxy-manager
           docker run --rm --network host -e ADMIN_PASSWORD \
             -v "$PWD/tests:/app/tests:ro" proxy-manager:ci python tests/assert_restart.py
+      - name: Test diagnostic downloads in Chromium
+        run: |
+          python3 -m venv "$RUNNER_TEMP/browser-test"
+          "$RUNNER_TEMP/browser-test/bin/python" -m pip install playwright==1.58.0
+          "$RUNNER_TEMP/browser-test/bin/python" -m playwright install --with-deps --only-shell chromium
+          "$RUNNER_TEMP/browser-test/bin/python" tests/browser_smoke.py
       - name: Show application logs after a failure
         if: failure()
         run: docker logs proxy-manager || true
@@ -74,6 +80,23 @@ jobs:
       packages: write
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+      - name: Verify stable release was published on testing
+        if: github.ref == 'refs/heads/main'
+        shell: bash
+        run: |
+          for parent in $(git show -s --format=%P HEAD); do
+            version=$(git show "$parent:proxy_manager/VERSION") || continue
+            [[ "$version" =~ ^v1\.[0-9]+\.[0-9]+-testing$ ]] || continue
+            verified=$(git rev-parse --verify "refs/tags/$version^{}" 2>/dev/null) || continue
+            if [[ "$verified" == "$parent" ]] && git diff --quiet "$parent" HEAD -- . ':(exclude)proxy_manager/VERSION'; then
+              echo "Stable release uses the source verified by $version."
+              exit 0
+            fi
+          done
+          echo "::error::Publish this source on testing first, then promote it with only proxy_manager/VERSION changed."
+          exit 1
       - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
         with:
           platforms: arm64
