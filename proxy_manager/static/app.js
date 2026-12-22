@@ -758,15 +758,36 @@ function downloadText(text, name) {
   setTimeout(() => URL.revokeObjectURL(url), 500);
 }
 
-function chooseDebugRules(path, target, label) {
+function chooseDebugRules(doc, target, label) {
   const dialog = element("dialog", {class: "debug-dialog", "aria-labelledby": "debug-download-title"});
+  const [urlLabel, urls] = checkbox(t("包含規則集網址"), true);
+  const [groupLabel, groups] = checkbox(t("包含策略組"), true);
+  const ids = [...new Set((doc.spec.routes || []).map(route => route.ruleset).filter(Boolean))];
+  const namedRulesets = new Map(documents.filter(item => item.kind === "ruleset").map(item => [item.id, item]));
+  const options = ids.map(id => namedRulesets.get(id) ?? {id, spec: {name: id}});
+  const rulesets = checklist(t("配置引用的規則集"), options, ids);
+  const selectRulesets = checked => {
+    for (const control of rulesets.node.querySelectorAll("input[type=checkbox]")) control.checked = checked;
+  };
   function download(rules) {
-    element("a", {href: `/api${path}/debug/${target}?download=1&rules=${rules}`, download: ""}).click();
+    const params = new URLSearchParams({download: "1", rules,
+      include_rule_urls: String(urls.checked), include_groups: String(groups.checked)});
+    const selected = new Set(rulesets.values());
+    if (selected.size !== ids.length) {
+      const mask = ids.map(id => selected.has(id) ? "1" : "0").join("");
+      params.set("ruleset_selection", `${doc.revision}:${mask}`);
+    }
+    element("a", {href: `/api/documents/${doc.id}/debug/${target}?${params}`, download: ""}).click();
     dialog.close();
   }
   dialog.append(div("stack",
     element("h2", {id: "debug-download-title"}, t("下載 {client} 排錯資訊", {client: label})),
-    p(t("內聯規則盡量展開規則內容。URL 引用會保留原本的規則順序，並以脫敏引用顯示有雙端網址的規則集。")),
+    p(t("內聯規則盡量展開規則內容。URL 引用保留規則集在配置中的位置。")),
+    div("stack", urlLabel, groupLabel),
+    ids.length ? div("stack debug-rule-selection",
+      rulesets.node,
+      div("toolbar", button(t("全選規則集"), () => selectRulesets(true)),
+        button(t("清除規則集勾選"), () => selectRulesets(false)))) : null,
     div("toolbar",
       button(t("內聯規則"), () => download("inline"), "primary"),
       button(t("URL 引用"), () => download("reference")),
@@ -795,7 +816,7 @@ function exportsPanel(doc) {
   sharing.append(div("toolbar", button(doc.share ? t("換發連結") : t("產生連結"), shareAction("rotate"), "primary"),
     doc.share ? button(t("撤銷連結"), shareAction("disable"), "danger") : null,
     ...(doc.kind === "profile" ? targets.map(([target, label]) =>
-      button(t("下載 {client} 排錯資訊", {client: label}), () => chooseDebugRules(path, target, label))) : [])));
+      button(t("下載 {client} 排錯資訊", {client: label}), () => chooseDebugRules(doc, target, label))) : [])));
   if (doc.share) {
     for (const [target, label] of targets) {
       const addressUrl = new URL(`/s/${doc.share}/${filename(doc.kind, target)}`, location.origin);

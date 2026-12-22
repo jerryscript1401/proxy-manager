@@ -12,8 +12,8 @@ from proxy_manager.rule_import import materialize_rules
 from proxy_manager.store import Store
 from support import Client
 
-PAIR = RuleReference(mihomo_url="https://example.invalid/mihomo.yaml",
-                     surge_url="https://example.invalid/surge.list", refresh_minutes=5)
+PAIR = RuleReference(mihomo_url="https://example.invalid/mihomo.yaml?v=1&client=mihomo",
+                     surge_url="https://example.invalid/surge.list?v=1&client=surge", refresh_minutes=5)
 NODES = """trojan://secret-one@hk.private.example:443#HK
 trojan://secret-two@sg.private.example:443#SG
 trojan://secret-three@second-sg.private.example:443#SG
@@ -120,18 +120,26 @@ class ProfileDebugHTTP(unittest.TestCase):
         row, _ = store.export(document_id=ruleset_id)
         self.assertIsNone(row["rule_snapshot"])
         self.assertNotIn(ruleset_id, {item["id"] for item in store.due()})
+        manual_id = store.save("ruleset", RuleSet(name="Manual rules", rules=[{"match": "DOMAIN,manual.example"}]))
+        self.addCleanup(store.delete, manual_id, 1)
         profile = client.request("/api/documents/profile", 201, "POST", {
             "name": "Debug profile",
             "sources": [str(source_id)],
             "groups": [{"name": "Singapore", "filters": {"include": ["SG"]}, "direct": False},
                        {"name": "AI", "include_nodes": False, "member_groups": ["Singapore"], "direct": False}],
             "routes": [{"rule": {"match": "DOMAIN,chatgpt.com"}, "policy": "AI"},
-                       {"ruleset": str(ruleset_id), "policy": "AI", "no_resolve": True}],
+                       {"ruleset": str(ruleset_id), "policy": "AI", "no_resolve": True},
+                       {"ruleset": str(manual_id), "policy": "DIRECT"}],
             "raw_mihomo": """external-controller-secret: app-secret
 proxies:
   - {name: RawNode, type: socks5, server: raw.private.example, port: 1080, password: raw-secret}
+proxy-providers:
+  RawProvider:
+    type: http
+    url: https://nodes.private.example/mihomo.yaml
+    header: {Authorization: [provider-secret]}
 proxy-groups:
-  - {name: RawGroup, type: select, proxies: [RawNode]}
+  - {name: RawGroup, type: select, proxies: [RawNode], use: [RawProvider]}
 rules:
   - DOMAIN,raw.example,RawGroup
 """,
@@ -140,9 +148,11 @@ external-controller-access = app-secret
 [Proxy]
 RawNode = socks5, raw.private.example, 1080, password=raw-secret
 [Proxy Group]
-RawGroup = select, RawNode
+RawGroup = select, RawNode, policy-path=https://nodes.private.example/surge.list
 [Rule]
 DOMAIN,raw.example,RawGroup
+DOMAIN-SET,https://rules.example.invalid/domains.txt,RawGroup
+RULE-SET,file:///private/rules.list,RawGroup
 """,
         })["id"]
         self.addCleanup(store.delete, UUID(profile), 1)
@@ -161,15 +171,19 @@ DOMAIN,raw.example,RawGroup
             self.assertIn("DOMAIN,chatgpt.com,AI", data)
             for name in ("Singapore", "RawGroup", "NODE_"):
                 self.assertIn(name, data)
-            for secret in ("RawNode", "secret", ".private.example", "example.invalid"):
+            for secret in ("RawNode", "secret", ".private.example", "file:///private/"):
                 self.assertNotIn(secret, data)
             if target == "surge":
                 self.assertIn("AI = select, Singapore", data)
-                self.assertIn("RULE-SET,REDACTED_RULESET_1,AI", data)
+                self.assertIn(f"RULE-SET,{PAIR.surge_url},AI", data)
+                self.assertIn("DOMAIN-SET,https://rules.example.invalid/domains.txt,RawGroup", data)
+                self.assertIn("RULE-SET,REDACTED_RULESET_1,RawGroup", data)
             else:
                 config = yaml.safe_load(data)
                 self.assertNotIn("proxies", config)
                 self.assertEqual(config["proxy-groups"][1]["proxies"], ["Singapore"])
+                self.assertEqual(config["proxy-providers"]["RawProvider"], {"type": "http"})
+                self.assertEqual(config["rule-providers"][f"proxy-manager-{ruleset_id}"]["url"], PAIR.mihomo_url)
         preview = client.request(path + "/preview/mihomo")
         self.assertEqual(preview["reference_fallbacks"], [spec.name])
         self.assertIsNone(store.refresh(ruleset_id, None, rule_loader=lambda _: {"mihomo": ["DOMAIN,example.org"]}))
@@ -192,18 +206,36 @@ DOMAIN,raw.example,RawGroup
                 self.assertEqual(response.headers["Cache-Control"], "no-store")
                 reference = response.read().decode("utf-8")
             self.assertNotIn(domain, reference)
-            self.assertNotIn("example.invalid", reference)
+            for secret in ("RawNode", "secret", ".private.example", "file:///private/"):
+                self.assertNotIn(secret, reference)
             if target == "surge":
-                rule = "RULE-SET,REDACTED_RULESET_1,AI,update-interval=300,no-resolve"
+                rule = f"RULE-SET,{PAIR.surge_url},AI,update-interval=300,no-resolve"
             else:
                 config = yaml.safe_load(reference)
                 provider = f"proxy-manager-{ruleset_id}"
                 self.assertEqual(config["rule-providers"][provider],
-                                 {"type": "http", "behavior": "classical", "format": "yaml", "interval": 300})
+                                 {"type": "http", "behavior": "classical", "format": "yaml",
+                                  "interval": 300, "url": PAIR.mihomo_url})
                 rule = f"RULE-SET,{provider},AI,no-resolve"
             self.assertLess(reference.index("DOMAIN,chatgpt.com,AI"), reference.index(rule))
             self.assertLess(reference.index(rule), reference.index("DOMAIN,raw.example,RawGroup"))
             self.assertIn(f"DOMAIN,{domain},AI", client.request(path + f"/preview/{target}")["text"])
+        for target in ("surge", "mihomo"):
+            debug_path = path + f"/debug/{target}"
+            subset = client.request(debug_path + "?rules=reference&ruleset_selection=1:01&include_groups=false")["text"]
+            self.assertNotIn("RULE-SET," + (PAIR.surge_url if target == "surge" else f"proxy-manager-{ruleset_id}"), subset)
+            self.assertIn("DOMAIN,manual.example,DIRECT", subset)
+            self.assertIn("DOMAIN,chatgpt.com,AI", subset)
+            self.assertNotIn("[Proxy Group]" if target == "surge" else "proxy-groups:", subset)
+            hidden_urls = client.request(debug_path + "?rules=reference&include_rule_urls=false")["text"]
+            self.assertNotIn(PAIR.surge_url if target == "surge" else PAIR.mihomo_url, hidden_urls)
+            if target == "surge":
+                self.assertIn("RULE-SET,REDACTED_RULESET_1,AI", hidden_urls)
+                self.assertNotIn("https://rules.example.invalid/domains.txt", hidden_urls)
+            else:
+                provider = yaml.safe_load(hidden_urls)["rule-providers"][f"proxy-manager-{ruleset_id}"]
+                self.assertNotIn("url", provider)
+            client.request(debug_path + "?ruleset_selection=99:01", 409)
         backup = client.request("/api/backup")
         backup["documents"] = [row for row in backup["documents"] if row["id"] == str(ruleset_id)]
         self.assertEqual(client.request("/api/backup", 200, "POST", backup), {"restored": 0, "skipped": 1})

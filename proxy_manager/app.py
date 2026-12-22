@@ -14,7 +14,7 @@ from typing import Literal
 from uuid import UUID
 
 import psycopg
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -314,13 +314,24 @@ def create_app(store=None, password=None, session_key=None, secure_cookie=None, 
 
     @app.get("/api/documents/{document_id}/debug/{target}", dependencies=protected)
     def debug(document_id: UUID, target: Target, download: bool = False,
-              rules: Literal["inline", "reference"] = "inline"):
+              rules: Literal["inline", "reference"] = "inline",
+              include_rule_urls: bool = True, include_groups: bool = True,
+              ruleset_selection: str | None = Query(default=None, pattern=r"^\d+:[01]{1,1000}$", max_length=1024)):
         prefer_rule_references = rules == "reference"
         row, related = store.export(document_id=document_id, prefer_rule_references=prefer_rule_references)
         if not row or row["kind"] != "profile":
             raise HTTPException(404, "配置不存在")
+        if ruleset_selection is not None:
+            revision, mask = ruleset_selection.split(":")
+            routes = row["spec"].get("routes", [])
+            ruleset_ids = dict.fromkeys(route["ruleset"] for route in routes if route.get("ruleset"))
+            if revision != str(row["revision"]) or len(mask) != len(ruleset_ids):
+                raise HTTPException(409, "配置已修改，请重新载入")
+            selected = {key for key, bit in zip(ruleset_ids, mask) if bit == "1"}
+            routes = [route for route in routes if not route.get("ruleset") or route["ruleset"] in selected]
+            row = {**row, "spec": {**row["spec"], "routes": routes}}
         body, _ = generate(row, related, target, prefer_rule_references=prefer_rule_references)
-        text = debug_profile(body, target)
+        text = debug_profile(body, target, include_rule_urls=include_rule_urls, include_groups=include_groups)
         if download:
             prefix = "debug-reference" if prefer_rule_references else "debug"
             filename = f"{prefix}-{EXTENSIONS['profile'][target]}"

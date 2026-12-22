@@ -51,7 +51,11 @@ def aliases(nodes, groups):
     return result
 
 
-def routing_rules(lines, nodes, target):
+def is_http_url(value):
+    return isinstance(value, str) and value.lower().startswith(("http://", "https://"))
+
+
+def routing_rules(lines, nodes, target, *, include_rule_urls=True):
     remote = {}
     for line in lines:
         line = line.strip()
@@ -64,20 +68,20 @@ def routing_rules(lines, nodes, target):
         if kind in SENSITIVE_PREDICATES or (kind in {"AND", "OR", "NOT"} and
                 any(re.search(r"(?i)(?:https?://|\b(?:URL-REGEX|USER-AGENT|IN-USER|SCRIPT),)", part) for part in parts[1:-1])):
             parts[1] = "REDACTED"
-        if kind in {"RULE-SET", "DOMAIN-SET"} and target == "surge":
-            source = parts[1].strip('"')
-            if source.lower() not in {"system", "lan"}:
-                parts[1] = remote.setdefault(source, f"REDACTED_RULESET_{len(remote) + 1}")
         value_count = 2 if kind in {"MATCH", "FINAL"} else 3
         policy = parts[value_count - 1]
         parts[value_count - 1] = nodes.get(policy.strip('"'), policy)
         flags = [item for item in parts[value_count:] if item in RULE_OPTIONS or re.fullmatch(r"update-interval=\d+", item)]
-        if any(re.search(r"(?i)\b(?:https?|file)://", part) for part in parts[1:value_count - 1]):
+        if kind in {"RULE-SET", "DOMAIN-SET"} and target == "surge":
+            source = parts[1].strip('"')
+            if source.lower() not in {"system", "lan"} and not (include_rule_urls and is_http_url(source)):
+                parts[1] = remote.setdefault(source, f"REDACTED_RULESET_{len(remote) + 1}")
+        elif any(re.search(r"(?i)\b(?:https?|file)://", part) for part in parts[1:value_count - 1]):
             parts[1] = "REDACTED"
         yield ",".join(parts[:value_count] + flags)
 
 
-def provider_info(providers):
+def provider_info(providers, *, include_url=False):
     result = {}
     if isinstance(providers, dict):
         for name, value in providers.items():
@@ -87,10 +91,12 @@ def provider_info(providers):
                             if isinstance(value.get(key), str) and value[key] in choices}
             if type(value.get("interval")) is int:
                 result[name]["interval"] = value["interval"]
+            if include_url and result[name].get("type") == "http" and is_http_url(value.get("url")):
+                result[name]["url"] = value["url"]
     return result
 
 
-def debug_mihomo(text):
+def debug_mihomo(text, *, include_rule_urls=True, include_groups=True):
     config = yaml.safe_load(text)
     nodes = aliases([item["name"] for item in config["proxies"]], [item["name"] for item in config["proxy-groups"]])
     groups = []
@@ -104,12 +110,14 @@ def debug_mihomo(text):
                             for value in group[key] if isinstance(value, str)]
         row.update({key: group[key] for key in GROUP_NUMBERS if type(group.get(key)) is int})
         groups.append(row)
-    result = {"proxy-groups": groups, "rules": list(routing_rules(config["rules"], nodes, "mihomo"))}
+    result = {"proxy-groups": groups} if include_groups else {}
+    result["rules"] = list(routing_rules(config["rules"], nodes, "mihomo"))
     if isinstance(config.get("mode"), str) and config["mode"].lower() in {"rule", "global", "direct"}:
         result["mode"] = config["mode"]
-    for key in ("proxy-providers", "rule-providers"):
-        if key in config:
-            result[key] = provider_info(config[key])
+    if include_groups and "proxy-providers" in config:
+        result["proxy-providers"] = provider_info(config["proxy-providers"])
+    if "rule-providers" in config:
+        result["rule-providers"] = provider_info(config["rule-providers"], include_url=include_rule_urls)
     if isinstance(config.get("sub-rules"), dict):
         result["sub-rules"] = {
             key: list(routing_rules((line for line in rules if isinstance(line, str)), nodes, "mihomo"))
@@ -118,7 +126,7 @@ def debug_mihomo(text):
     return "# Routing diagnostics\n" + yaml.safe_dump(result, allow_unicode=True, sort_keys=False, width=1000)
 
 
-def debug_surge(text):
+def debug_surge(text, *, include_rule_urls=True, include_groups=True):
     sections = surge_sections(text)
     group_lines = sections["proxy group"][1]
     group_names = {assignment(line) for line in group_lines} - {""}
@@ -142,9 +150,11 @@ def debug_surge(text):
             elif key.strip() == "policy-path":
                 output.append("policy-path=REDACTED")
         groups.append(f"{name} = " + ", ".join(output))
-    rules = routing_rules(sections["rule"][1], nodes, "surge")
-    return "\n".join(["# Routing diagnostics", "[Proxy Group]", *groups, "", "[Rule]", *rules, ""])
+    rules = routing_rules(sections["rule"][1], nodes, "surge", include_rule_urls=include_rule_urls)
+    group_section = ["[Proxy Group]", *groups, ""] if include_groups else []
+    return "\n".join(["# Routing diagnostics", *group_section, "[Rule]", *rules, ""])
 
 
-def debug_profile(text, target):
-    return debug_mihomo(text) if target == "mihomo" else debug_surge(text)
+def debug_profile(text, target, *, include_rule_urls=True, include_groups=True):
+    render = debug_mihomo if target == "mihomo" else debug_surge
+    return render(text, include_rule_urls=include_rule_urls, include_groups=include_groups)
