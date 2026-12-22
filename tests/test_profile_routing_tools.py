@@ -126,7 +126,7 @@ class ProfileDebugHTTP(unittest.TestCase):
             "groups": [{"name": "Singapore", "filters": {"include": ["SG"]}, "direct": False},
                        {"name": "AI", "include_nodes": False, "member_groups": ["Singapore"], "direct": False}],
             "routes": [{"rule": {"match": "DOMAIN,chatgpt.com"}, "policy": "AI"},
-                       {"ruleset": str(ruleset_id), "policy": "AI"}],
+                       {"ruleset": str(ruleset_id), "policy": "AI", "no_resolve": True}],
             "raw_mihomo": """external-controller-secret: app-secret
 proxies:
   - {name: RawNode, type: socks5, server: raw.private.example, port: 1080, password: raw-secret}
@@ -173,6 +173,35 @@ DOMAIN,raw.example,RawGroup
         self.assertIsNone(store.refresh(ruleset_id, None, rule_loader=lambda _: {"mihomo": ["DOMAIN,example.org"]}))
         self.assertIn("DOMAIN,example.org,AI", client.request(path + "/preview/mihomo")["text"])
         self.assertIn(PAIR.surge_url, client.request(path + "/preview/surge")["text"])
+        self.assertIsNone(store.refresh(ruleset_id, None, rule_loader=lambda _: {
+            "mihomo": ["DOMAIN,example.org"], "surge": ["DOMAIN,example.net"],
+        }))
+        _, related = store.export(document_id=UUID(profile), prefer_rule_references=True)
+        self.assertIsNone(related[ruleset_id]["rule_snapshot"])
+        for target, domain, filename in (("surge", "example.net", "debug-reference-surge.conf"),
+                                         ("mihomo", "example.org", "debug-reference-mihomo.yaml")):
+            debug_path = path + f"/debug/{target}"
+            inline = client.request(debug_path + "?rules=inline")["text"]
+            self.assertIn(f"DOMAIN,{domain},AI", inline)
+            download_path = debug_path + "?download=1&rules=reference"
+            Client().request(download_path, 401)
+            with client.opener.open(client.base + download_path, timeout=10) as response:
+                self.assertEqual(response.headers["Content-Disposition"], f'attachment; filename="{filename}"')
+                self.assertEqual(response.headers["Cache-Control"], "no-store")
+                reference = response.read().decode("utf-8")
+            self.assertNotIn(domain, reference)
+            self.assertNotIn("example.invalid", reference)
+            if target == "surge":
+                rule = "RULE-SET,REDACTED_RULESET_1,AI,update-interval=300,no-resolve"
+            else:
+                config = yaml.safe_load(reference)
+                provider = f"proxy-manager-{ruleset_id}"
+                self.assertEqual(config["rule-providers"][provider],
+                                 {"type": "http", "behavior": "classical", "format": "yaml", "interval": 300})
+                rule = f"RULE-SET,{provider},AI,no-resolve"
+            self.assertLess(reference.index("DOMAIN,chatgpt.com,AI"), reference.index(rule))
+            self.assertLess(reference.index(rule), reference.index("DOMAIN,raw.example,RawGroup"))
+            self.assertIn(f"DOMAIN,{domain},AI", client.request(path + f"/preview/{target}")["text"])
         backup = client.request("/api/backup")
         backup["documents"] = [row for row in backup["documents"] if row["id"] == str(ruleset_id)]
         self.assertEqual(client.request("/api/backup", 200, "POST", backup), {"restored": 0, "skipped": 1})

@@ -197,7 +197,7 @@ class Store:
                 RETURNING share
             """, (uuid4() if enabled else None, document_id, enabled)).fetchone()
 
-    def export(self, document_id=None, share=None):
+    def export(self, document_id=None, share=None, *, prefer_rule_references=False):
         with self.connection() as conn:
             conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             if share is not None:
@@ -208,7 +208,12 @@ class Store:
                 return row, {}
             profile = Profile.model_validate(row["spec"])
             ids = set(profile.sources) | {route.ruleset for route in profile.routes if route.ruleset}
-            records = conn.execute("SELECT * FROM documents WHERE id = ANY(%s)", (list(ids),)).fetchall()
+            records = conn.execute("""
+                SELECT id, kind, spec, nodes,
+                       CASE WHEN %s AND (spec->>'paired_import') IS NOT NULL
+                            THEN NULL ELSE rule_snapshot END AS rule_snapshot
+                FROM documents WHERE id = ANY(%s)
+            """, (prefer_rule_references, list(ids))).fetchall()
             return row, {record["id"]: record for record in records}
 
     def due(self):

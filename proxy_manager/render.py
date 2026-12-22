@@ -136,7 +136,7 @@ def reference_rule(route, reference, target, providers):
     return ",".join(parts)
 
 
-def profile_file(profile: Profile, nodes, rulesets, target, *, snapshots=None, report=None):
+def profile_file(profile: Profile, nodes, rulesets, target, *, snapshots=None, report=None, prefer_rule_references=False):
     groups = []
     for group in profile.groups:
         members = list(group.member_groups)
@@ -181,9 +181,9 @@ def profile_file(profile: Profile, nodes, rulesets, target, *, snapshots=None, r
         reference = ruleset.reference if ruleset else None
         if ruleset and ruleset.paired_import:
             size = len((snapshot or {}).get(target, ()))
-            if not size or imported_count + size > MAX_IMPORTED_PROFILE_RULES:
+            if prefer_rule_references or not size or imported_count + size > MAX_IMPORTED_PROFILE_RULES:
                 reference = ruleset.paired_import
-                if report is not None:
+                if report is not None and not prefer_rule_references:
                     report.setdefault("reference_fallbacks", set()).add(ruleset.name)
             else:
                 imported_count += size

@@ -758,6 +758,24 @@ function downloadText(text, name) {
   setTimeout(() => URL.revokeObjectURL(url), 500);
 }
 
+function chooseDebugRules(path, target, label) {
+  const dialog = element("dialog", {class: "debug-dialog", "aria-labelledby": "debug-download-title"});
+  function download(rules) {
+    element("a", {href: `/api${path}/debug/${target}?download=1&rules=${rules}`, download: ""}).click();
+    dialog.close();
+  }
+  dialog.append(div("stack",
+    element("h2", {id: "debug-download-title"}, t("下載 {client} 排錯資訊", {client: label})),
+    p(t("內聯規則盡量展開規則內容。URL 引用會保留原本的規則順序，並以脫敏引用顯示有雙端網址的規則集。")),
+    div("toolbar",
+      button(t("內聯規則"), () => download("inline"), "primary"),
+      button(t("URL 引用"), () => download("reference")),
+      button(t("取消"), () => dialog.close()))));
+  dialog.addEventListener("close", () => dialog.remove(), {once: true});
+  main.append(dialog);
+  dialog.showModal();
+}
+
 function exportsPanel(doc) {
   currentView = () => exportsPanel(doc);
   const path = "/documents/" + doc.id;
@@ -777,9 +795,7 @@ function exportsPanel(doc) {
   sharing.append(div("toolbar", button(doc.share ? t("換發連結") : t("產生連結"), shareAction("rotate"), "primary"),
     doc.share ? button(t("撤銷連結"), shareAction("disable"), "danger") : null,
     ...(doc.kind === "profile" ? targets.map(([target, label]) =>
-      button(t("下載 {client} 排錯資訊", {client: label}), () => {
-        element("a", {href: `/api${path}/debug/${target}?download=1`, download: "debug-" + filename(doc.kind, target)}).click();
-      })) : [])));
+      button(t("下載 {client} 排錯資訊", {client: label}), () => chooseDebugRules(path, target, label))) : [])));
   if (doc.share) {
     for (const [target, label] of targets) {
       const addressUrl = new URL(`/s/${doc.share}/${filename(doc.kind, target)}`, location.origin);

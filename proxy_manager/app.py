@@ -10,6 +10,7 @@ from collections import Counter
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from threading import Lock
+from typing import Literal
 from uuid import UUID
 
 import psycopg
@@ -266,7 +267,7 @@ def create_app(store=None, password=None, session_key=None, secure_cookie=None, 
             raise HTTPException(404, "项目不存在")
         return result
 
-    def generate(row, related, target, report=None):
+    def generate(row, related, target, report=None, *, prefer_rule_references=False):
         if not row:
             raise HTTPException(404, "链接无效或已撤销")
         if row["kind"] == "ruleset":
@@ -290,7 +291,8 @@ def create_app(store=None, password=None, session_key=None, secure_cookie=None, 
             sources, target, reserved, profile.sort, patterns=profile.sort_patterns, duplicates=profile.duplicate_nodes
         )
         snapshots = {key: related[key]["rule_snapshot"] for key, spec in rulesets.items() if spec.url or spec.paired_import}
-        body = profile_file(profile, nodes, rulesets, target, snapshots=snapshots, report=report)
+        body = profile_file(profile, nodes, rulesets, target, snapshots=snapshots, report=report,
+                            prefer_rule_references=prefer_rule_references)
         return body, (len(nodes), unsupported, reasons)
 
     @app.get("/api/documents/{document_id}/preview/{target}", dependencies=protected)
@@ -311,14 +313,17 @@ def create_app(store=None, password=None, session_key=None, secure_cookie=None, 
         }
 
     @app.get("/api/documents/{document_id}/debug/{target}", dependencies=protected)
-    def debug(document_id: UUID, target: Target, download: bool = False):
-        row, related = store.export(document_id=document_id)
+    def debug(document_id: UUID, target: Target, download: bool = False,
+              rules: Literal["inline", "reference"] = "inline"):
+        prefer_rule_references = rules == "reference"
+        row, related = store.export(document_id=document_id, prefer_rule_references=prefer_rule_references)
         if not row or row["kind"] != "profile":
             raise HTTPException(404, "配置不存在")
-        body, _ = generate(row, related, target)
+        body, _ = generate(row, related, target, prefer_rule_references=prefer_rule_references)
         text = debug_profile(body, target)
         if download:
-            filename = f"debug-{EXTENSIONS['profile'][target]}"
+            prefix = "debug-reference" if prefer_rule_references else "debug"
+            filename = f"{prefix}-{EXTENSIONS['profile'][target]}"
             return PlainTextResponse(text, headers={"Content-Disposition": f'attachment; filename="{filename}"'})
         return {"text": text}
 
