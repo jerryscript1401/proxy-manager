@@ -534,11 +534,11 @@ function profileEditor(spec = {sources: [], groups: [], routes: [], fallback: "D
   let routes;
   function updatePolicies() {
     const groupParts = groups.parts();
-    const groupChoices = groupParts.flatMap(({key, name}) => {
+    const groupChoices = groupParts.flatMap(({key, name, mode}) => {
       const label = name.value.trim();
       if (!label) return [];
       groupNames.set(key, label);
-      return [{id: key, spec: {name: label}}];
+      return [{id: key, spec: {name: label}, mode: mode.value}];
     });
     for (const group of groupParts) group.updateMemberChoices(groupChoices);
     const options = policyOptions();
@@ -553,7 +553,7 @@ function profileEditor(spec = {sources: [], groups: [], routes: [], fallback: "D
   const groups = repeat(spec.groups.map((group, index) => ({...group, key: String(index)})), group => {
     const name = input(group.name, {maxLength: 100, required: true});
     const modes = [["select", t("手動選擇")], ["url-test", t("自動測速")],
-      ["smart", t("智慧")], ["load-balance", t("負載平衡")]];
+      ["smart", t("智慧")], ["load-balance", t("負載平衡")], ["relay", t("中繼跳板")]];
     if (group.mode === "fallback") modes.push(["fallback", t("故障轉移")]);
     const mode = select(modes, group.mode);
     // Keep existing providers until the user explicitly removes them. New groups
@@ -574,10 +574,11 @@ function profileEditor(spec = {sources: [], groups: [], routes: [], fallback: "D
     const [includeNodesLabel, includeNodes] = checkbox(t("直接加入上游節點"), group.include_nodes ?? true);
     const subset = checklist(t("指定上游（留空使用配置預設）"), sourceDocs, group.sources);
     const filters = filtersPart(group.filters, false);
-    const nodeOptions = div("stack", subset.node, filters.node);
-    const updateNodeOptions = () => { nodeOptions.hidden = !includeNodes.checked; };
-    updateNodeOptions();
-    includeNodes.addEventListener("change", updateNodeOptions);
+    const relay = select([], "");
+    const relayField = field(t("經由中繼跳板"), relay, t("第一跳只套用於此組直接加入的節點。"));
+    let relayKey = initialKeys.get(group.relay_group) ?? "";
+    relay.addEventListener("change", () => { relayKey = relay.value; });
+    const nodeOptions = div("stack", subset.node, filters.node, relayField);
     const memberPicker = div("stack");
     const initialMembers = (group.member_groups ?? []).map(name => initialKeys.get(name));
     let memberGroups;
@@ -591,28 +592,46 @@ function profileEditor(spec = {sources: [], groups: [], routes: [], fallback: "D
       }
       memberGroups = checklist(t("加入子策略組"), choices, selected);
       memberPicker.replaceChildren(memberGroups.node);
+
+      const relays = [["", t("不使用跳板")],
+        ...choices.filter(choice => choice.mode === "relay").map(choice => [choice.id, choice.spec.name])];
+      if (relayKey && !relays.some(([id]) => id === relayKey)) {
+        relays.push([relayKey, groupNames.get(relayKey) + t("（已移除）")]);
+      }
+      relay.replaceChildren(...relays.map(([value, text]) => element("option", {value}, text)));
+      relay.value = relayKey;
     }
     const healthLabel = element("span");
     const healthCheck = field(healthLabel, interval);
     const smartHint = p(t("Surge 使用 Smart，Clash / Mihomo 使用自動測速。智慧組使用代理節點，請清除已選的子策略組。"));
+    const relayHint = p(t("此組可作為其他策略組的第一跳。"));
     const display = () => {
       const smart = mode.value === "smart";
-      healthCheck.hidden = mode.value === "select";
+      const isRelay = mode.value === "relay";
+      healthCheck.hidden = mode.value === "select" || isRelay;
       healthLabel.textContent = t(smart ? "Clash / Mihomo 測速間隔（秒）" : "測速間隔（秒）");
-      builtinOptions.hidden = !healthCheck.hidden;
+      builtinOptions.hidden = mode.value !== "select";
       memberPicker.hidden = smart && !(memberGroups?.values() ?? initialMembers).length;
+      nodeOptions.hidden = !includeNodes.checked;
+      relayField.hidden = isRelay || nodeOptions.hidden;
+      relayHint.hidden = !isRelay;
       smartHint.hidden = !smart;
     };
     display();
-    mode.addEventListener("change", display);
+    mode.addEventListener("change", () => {
+      display();
+      updatePolicies();
+    });
+    includeNodes.addEventListener("change", display);
     memberPicker.addEventListener("change", display);
     name.addEventListener("input", updatePolicies);
     return {
-      key: group.key, name, updateMemberChoices,
+      key: group.key, name, mode, updateMemberChoices,
       node: div("stack", div("fields", field(t("策略組名稱"), name), field(t("選擇方式"), mode), healthCheck),
-        smartHint, memberPicker, includeNodesLabel, nodeOptions, builtinOptions, externals),
+        relayHint, smartHint, memberPicker, includeNodesLabel, nodeOptions, builtinOptions, externals),
       value: () => ({name: name.value.trim(), mode: mode.value, sources: subset.values(),
         include_nodes: includeNodes.checked, member_groups: memberGroups.values().map(key => groupNames.get(key)),
+        relay_group: relayField.hidden ? null : groupNames.get(relayKey) ?? null,
         direct: direct.checked, reject: reject.checked, interval: Number(interval.value), filters: filters.value(),
         mihomo_provider: clearMihomo.checked ? "" : group.mihomo_provider || "",
          surge_policy_path: clearSurge.checked ? "" : group.surge_policy_path || "",

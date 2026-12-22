@@ -293,7 +293,8 @@ def create_app(store=None, password=None, session_key=None, secure_cookie=None, 
         snapshots = {key: related[key]["rule_snapshot"] for key, spec in rulesets.items() if spec.url or spec.paired_import}
         body = profile_file(profile, nodes, rulesets, target, snapshots=snapshots, report=report,
                             prefer_rule_references=prefer_rule_references)
-        return body, (len(nodes), unsupported, reasons)
+        count = report["node_count"] if report is not None else len(nodes)
+        return body, (count, unsupported, reasons)
 
     @app.get("/api/documents/{document_id}/preview/{target}", dependencies=protected)
     def preview(document_id: UUID, target: Target):

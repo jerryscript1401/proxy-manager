@@ -102,10 +102,11 @@ class Source(Model):
 
 class Group(Model):
     name: Name
-    mode: Literal["select", "url-test", "fallback", "load-balance", "smart"] = "select"
+    mode: Literal["select", "url-test", "fallback", "load-balance", "smart", "relay"] = "select"
     sources: list[UUID] = Field(default_factory=list, max_length=100)
     include_nodes: bool = True
     member_groups: list[Name] = Field(default_factory=list, max_length=50)
+    relay_group: Name | None = None
     filters: NodeFilters = Field(default_factory=NodeFilters)
     direct: bool = True
     reject: bool = False
@@ -116,9 +117,11 @@ class Group(Model):
     provider_interval: int = Field(default=3600, ge=60, le=604800)
 
     @model_validator(mode="after")
-    def validate_smart_members(self):
+    def validate_members(self):
         if self.mode == "smart" and self.member_groups:
             raise ValueError("智能策略组只能使用代理节点，请先移除子策略组")
+        if self.relay_group and (self.mode == "relay" or not self.include_nodes):
+            raise ValueError("经由跳板仅适用于直接加入上游节点的落地策略组")
         return self
 
     @field_validator("mihomo_provider", "surge_policy_path")
@@ -257,10 +260,17 @@ class Profile(Model):
         return self
 
     def check_group_members(self):
-        members = {group.name: group.member_groups for group in self.groups}
-        for selected in members.values():
-            if len(set(selected)) != len(selected) or set(selected) - members.keys():
+        by_name = {group.name: group for group in self.groups}
+        dependencies = {}
+        for group in self.groups:
+            members = group.member_groups
+            if len(set(members)) != len(members) or set(members) - by_name.keys():
                 raise ValueError("子策略组不存在或重复")
+            if group.relay_group:
+                relay = by_name.get(group.relay_group)
+                if not relay or relay.mode != "relay":
+                    raise ValueError("第一跳必须选择一个中继跳板策略组")
+            dependencies[group.name] = [*members, group.relay_group] if group.relay_group else members
         visiting, visited = set(), set()
 
         def visit(name):
@@ -269,12 +279,12 @@ class Profile(Model):
             if name in visited:
                 return
             visiting.add(name)
-            for child in members[name]:
+            for child in dependencies[name]:
                 visit(child)
             visiting.remove(name)
             visited.add(name)
 
-        for name in members:
+        for name in dependencies:
             visit(name)
 
 

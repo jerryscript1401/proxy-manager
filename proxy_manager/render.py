@@ -8,7 +8,7 @@ import yaml
 from .ech import ECHLookup
 from .models import BUILTINS, Profile, Source
 from .node_order import duplicate_key, finish_nodes
-from .nodes import surge_conversion
+from .nodes import split_surge_options, surge_conversion, surge_option
 from .raw import merge_mihomo, merge_surge, surge_sections
 from .rename import rename_pattern, renamed_node
 from .rule_conflicts import find_rule_conflicts
@@ -136,34 +136,73 @@ def reference_rule(route, reference, target, providers):
     return ",".join(parts)
 
 
+def chained_node(item, relay, target, occupied):
+    base = f"{item['name']} (via {relay})"
+    name = base
+    suffix = 2
+    while name.casefold() in occupied:
+        name = f"{base} ({suffix})"
+        suffix += 1
+    occupied.add(name.casefold())
+
+    if target == "mihomo":
+        value = {**item["value"], "dialer-proxy": relay}
+    else:
+        fields = split_surge_options(item["value"])
+        options = {field.partition("=")[0].strip() for field in fields[3:]}
+        if "port-hopping" in options:
+            raise ValueError(f"Surge 节点「{item['name']}」使用端口跳跃，无法经由中继跳板")
+        fields = [field for field in fields if field.partition("=")[0].strip() != "underlying-proxy"]
+        value = ", ".join([*fields, surge_option("underlying-proxy", relay)])
+    return {"name": name, "value": value}
+
+
 def profile_file(profile: Profile, nodes, rulesets, target, *, snapshots=None, report=None, prefer_rule_references=False):
     groups = []
+    chained = {}
+    occupied = {name.casefold() for name in BUILTINS | set(profile.extra_policies(target))}
+    occupied.update(group.name.casefold() for group in profile.groups)
+    occupied.update(item["name"].casefold() for item in nodes)
     for group in profile.groups:
         members = list(group.member_groups)
         if group.include_nodes:
             eligible = set(group.sources or profile.sources)
-            members.extend(
-                item["name"] for item in nodes if any(
-                    source_id in eligible and matches(original, group.filters)
-                    for source_id, original in item["origins"]
-                )
-            )
+            for item in nodes:
+                if not any(source_id in eligible and matches(original, group.filters)
+                           for source_id, original in item["origins"]):
+                    continue
+                if not group.relay_group:
+                    members.append(item["name"])
+                    continue
+                key = item["name"], group.relay_group
+                if key not in chained:
+                    if len(nodes) + len(chained) >= MAX_NODES:
+                        raise ValueError("选中的订阅节点过多")
+                    chained[key] = chained_node(item, group.relay_group, target, occupied)
+                members.append(chained[key]["name"])
         if group.mode == "select":
             if group.direct:
                 members.append("DIRECT")
             if group.reject:
                 members.append("REJECT")
-        mode = "url-test" if target == "mihomo" and group.mode == "smart" else group.mode
+        mode = group.mode
+        if mode == "relay":
+            mode = "select"
+        elif mode == "smart" and target == "mihomo":
+            mode = "url-test"
         # The exported profile remains importable when a group has no members.
         external = group.surge_policy_path if target == "surge" else group.mihomo_provider
         if not members and not external:
-            members.append("DIRECT")
-            if mode == "smart":
-                # Surge ignores built-in policies as members of a Smart Group.
+            fallback = "REJECT" if group.mode == "relay" or group.relay_group else "DIRECT"
+            members.append(fallback)
+            if mode == "smart" or group.relay_group:
                 mode = "select"
-                if report is not None:
+                if report is not None and fallback == "DIRECT":
                     report.setdefault("empty_smart_groups", []).append(group.name)
         groups.append((group, mode, members))
+    nodes = [*nodes, *chained.values()]
+    if report is not None:
+        report["node_count"] = len(nodes)
     rules = []
     rule_providers = {}
     origins = []

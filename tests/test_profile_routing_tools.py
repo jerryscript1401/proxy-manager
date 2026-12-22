@@ -45,6 +45,15 @@ class NodeOrdering(unittest.TestCase):
             Profile(name="Smart", groups=[{"name": "Nodes"},
                                          {"name": "Smart", "mode": "smart", "member_groups": ["Nodes"]}])
 
+    def test_relay_dependency_must_exist_and_cannot_form_a_cycle(self):
+        landing = {"name": "Landing", "relay_group": "Jump"}
+        with self.assertRaisesRegex(ValueError, "第一跳必须选择一个中继跳板"):
+            Profile(name="Invalid relay", groups=[{"name": "Jump"}, landing])
+        with self.assertRaisesRegex(ValueError, "策略组不能循环引用"):
+            Profile(name="Cyclic relay", groups=[
+                {"name": "Jump", "mode": "relay", "member_groups": ["Landing"]}, landing,
+            ])
+
     def test_invalid_pattern_is_rejected_on_save(self):
         with self.assertRaisesRegex(ValueError, "正则表达式"):
             Profile(name="Test", sort_patterns=["("])
@@ -102,6 +111,54 @@ class ProfileDebugHTTP(unittest.TestCase):
         self.assertEqual(groups["Provider"]["type"], "url-test")
         self.assertTrue(groups["Provider"]["use"])
         self.assertIn("DOMAIN,chatgpt.com,AI", mihomo["rules"])
+
+    def test_relay_group_exports_independent_landing_policies(self):
+        client = Client()
+        client.wait()
+        client.login()
+        first = client.request("/api/documents/source", 201, "POST", {
+            "name": "Relay fixture", "text": "trojan://test@first.example.org:443#First",
+        })["id"]
+        self.addCleanup(client.request, f"/api/documents/{first}?revision=1", 204, "DELETE")
+        egress = client.request("/api/documents/source", 201, "POST", {
+            "name": "Landing fixture", "text": "http://test:test@landing.example.org:8080#Exit",
+        })["id"]
+        self.addCleanup(client.request, f"/api/documents/{egress}?revision=1", 204, "DELETE")
+        profile = client.request("/api/documents/profile", 201, "POST", {
+            "name": "Relay and landing", "sources": [first], "fallback": "Landing",
+            "groups": [
+                {"name": "Jump", "mode": "relay"},
+                {"name": "Landing", "relay_group": "Jump", "sources": [egress],
+                 "member_groups": ["Jump"], "direct": False},
+                {"name": "Plain exit", "sources": [egress], "direct": False},
+                {"name": "Empty jump", "mode": "relay", "filters": {"include": ["Missing"]}},
+                {"name": "Empty landing", "relay_group": "Jump", "sources": [egress],
+                 "mode": "url-test", "filters": {"include": ["Missing"]}},
+            ],
+        })["id"]
+        path = f"/api/documents/{profile}"
+        self.addCleanup(client.request, path + "?revision=1", 204, "DELETE")
+        surge = client.request(path + "/preview/surge")
+        self.assertEqual(surge["nodes"], 3)
+        self.assertIn("Jump = select, First\n", surge["text"])
+        self.assertIn("Landing = select, Jump, Exit (via Jump)\n", surge["text"])
+        self.assertIn("Plain exit = select, Exit\n", surge["text"])
+        self.assertIn("Empty jump = select, REJECT\n", surge["text"])
+        self.assertIn("Empty landing = select, REJECT\n", surge["text"])
+        self.assertRegex(surge["text"], r"(?m)^Exit \(via Jump\) = http, landing\.example\.org, 8080, .*underlying-proxy=Jump$")
+        self.assertEqual(surge["text"].count("underlying-proxy="), 1)
+
+        mihomo = client.request(path + "/preview/mihomo")
+        self.assertEqual(mihomo["nodes"], 3)
+        config = yaml.safe_load(mihomo["text"])
+        proxies = {proxy["name"]: proxy for proxy in config["proxies"]}
+        groups = {group["name"]: group["proxies"] for group in config["proxy-groups"]}
+        self.assertEqual(proxies["Exit (via Jump)"]["dialer-proxy"], "Jump")
+        self.assertNotIn("dialer-proxy", proxies["Exit"])
+        self.assertEqual(groups["Landing"], ["Jump", "Exit (via Jump)"])
+        self.assertEqual(groups["Empty jump"], ["REJECT"])
+        self.assertEqual(groups["Empty landing"], ["REJECT"])
+        self.assertEqual(config["rules"][-1], "MATCH,Landing")
 
     def test_debug_exports_and_automatic_fallback(self):
         client = Client()

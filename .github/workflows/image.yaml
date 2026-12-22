@@ -54,13 +54,15 @@ jobs:
           docker run -d --name proxy-manager --network host -e DATABASE_URL \
             -e ADMIN_PASSWORD -e SESSION_KEY -e COOKIE_SECURE proxy-manager:ci
       - name: Test real HTTP endpoints and PostgreSQL
+        env:
+          PM_CI_REQUIRE_ALL_TESTS: ${{ github.ref == 'refs/heads/main' }}
         run: |
-          docker run --rm --network host -e ADMIN_PASSWORD -e DATABASE_URL -e PYTHONPATH=/app \
+          docker run --rm --network host -e ADMIN_PASSWORD -e DATABASE_URL -e PM_CI_REQUIRE_ALL_TESTS -e PYTHONPATH=/app \
             -v "$PWD/tests:/app/tests:ro" proxy-manager:ci python tests/run_ci.py
           docker restart proxy-manager
           docker run --rm --network host -e ADMIN_PASSWORD \
             -v "$PWD/tests:/app/tests:ro" proxy-manager:ci python tests/assert_restart.py
-      - name: Test diagnostic downloads in Chromium
+      - name: Test profile editing and downloads in Chromium
         run: |
           python3 -m venv "$RUNNER_TEMP/browser-test"
           "$RUNNER_TEMP/browser-test/bin/python" -m pip install playwright==1.58.0

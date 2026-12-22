@@ -28,6 +28,10 @@ def main():
         else:
             print(f"Missing skip reason for {test.id()}", file=sys.stderr)
             missing_reasons = True
+    print(f"Skipped: {len(result.skipped)}; expected failures: {len(result.expectedFailures)}")
+    if os.getenv("PM_CI_REQUIRE_ALL_TESTS") == "true" and (result.skipped or result.expectedFailures):
+        print("Stable publication requires zero skips and zero expected failures.", file=sys.stderr)
+        return 1
     if not result.passed:
         print("CI did not pass any tests.", file=sys.stderr)
         return 1

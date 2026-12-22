@@ -31,13 +31,18 @@ def check_upstream_selection(page, client):
     group_upstreams = page.get_by_role("group", name="Group upstreams (leave empty to use profile defaults)")
     expect(group_upstreams).to_have_count(2)
     group_upstreams.nth(1).get_by_role("checkbox", name="Browser group upstream").check()
+    page.get_by_role("combobox", name="Selection mode", exact=True).first.select_option(label="Relay jump group")
+    page.get_by_role("combobox", name="Route through relay group").select_option(label="Browser inherited")
     page.get_by_role("button", name="Save", exact=True).click()
     card.get_by_role("button", name="Preview and links").click()
     page.get_by_role("button", name="Surge", exact=True).click()
     preview = page.locator("pre")
     expect(preview).to_contain_text("Browser inherited = select, BrowserDefault\n")
-    expect(preview).to_contain_text("Browser override = select, BrowserOverride\n")
-    print("Verified a group-specific upstream outside the profile defaults in Chromium.")
+    expect(preview).to_contain_text("Browser override = select, BrowserOverride (via Browser inherited)\n")
+    expect(preview).to_contain_text("underlying-proxy=Browser inherited")
+    page.get_by_role("button", name="Mihomo", exact=True).click()
+    expect(preview).to_contain_text("dialer-proxy: Browser inherited")
+    print("Verified a group-specific upstream and its relay settings in Chromium.")
 
 
 def check_downloads(client):
